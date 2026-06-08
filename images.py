@@ -20,10 +20,9 @@ import torch
 from diffusers import Flux2KleinPipeline
 from PIL import Image
 
-MODEL_ID = "black-forest-labs/FLUX.2-klein-4B"
-# TODO(verify at build): klein's recommended fast step count. Default schema is 50; klein is
-# distilled for low latency, so this is intentionally lower. Tune against the model card.
-STEPS = 8
+MODEL_ID = "black-forest-labs/FLUX.2-klein-4B"  # verified: ungated, Apache 2.0
+# klein is distilled for sub-second generation; the model card uses num_inference_steps=4.
+STEPS = 4
 GUIDANCE = 4.0
 MAX_SIDE = 768  # cap generated resolution for ZeroGPU speed
 
@@ -53,7 +52,7 @@ def _gen(prompt: str, image, seed: int) -> Image.Image:
     return result.images[0]
 
 
-@spaces.GPU(duration=120)
+@spaces.GPU(duration=240)
 def initial_image(user_photo: Image.Image, art_style: str, scene_prompt: str, seed: int) -> Image.Image:
     """Generate the quest's initial scene with the user as the hero (photo as reference)."""
     prompt = (
@@ -63,7 +62,7 @@ def initial_image(user_photo: Image.Image, art_style: str, scene_prompt: str, se
     return _gen(prompt, image=[user_photo], seed=seed)
 
 
-@spaces.GPU(duration=120)
+@spaces.GPU(duration=240)
 def edit_image(base_image: Image.Image, edit_instruction: str, art_style: str, seed: int) -> Image.Image:
     """NEXT PASS (priority 5): edit the existing image into a success/failure state."""
     prompt = f"{art_style}. {edit_instruction}"

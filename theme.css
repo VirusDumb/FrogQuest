@@ -131,7 +131,8 @@ button.pix-btn:active, .pix-btn button:active { transform: translate(4px, 4px); 
   padding: 14px !important; box-shadow: inset 3px 3px 0 var(--shadow); border-radius: 0 !important;
 }
 .compose textarea:focus { outline: none; border-color: var(--gold) !important; box-shadow: inset 3px 3px 0 var(--shadow) !important; }
-.compose label, .compose span[data-testid] { display: none !important; }
+/* NOTE: do NOT `display:none` the .compose label — Gradio nests the <textarea> inside the
+   <label>, so hiding the label hides the whole input. show_label=False already hides the text. */
 
 /* ---------- adventure header ---------- */
 .adventure-header h2 { font-size: 14px; color: var(--gold); text-shadow: 2px 2px 0 var(--shadow); margin: 6px 0; }

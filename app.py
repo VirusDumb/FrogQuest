@@ -18,6 +18,10 @@ import io
 import os
 import traceback
 
+# Speed up all HF downloads (Nemotron GGUF + FLUX weights). Must precede any huggingface_hub
+# import (diffusers/llama pull it in). hf-transfer is in requirements.txt.
+os.environ.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "1")
+
 import gradio as gr
 import spaces
 from PIL import Image

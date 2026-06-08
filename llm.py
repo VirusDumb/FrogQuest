@@ -15,14 +15,16 @@ import os
 os.environ.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "1")  # MUST precede huggingface_hub import
 
 import spaces  # noqa: E402
-from huggingface_hub import hf_hub_download  # noqa: E402
 
 from schema import RESPONSE_SCHEMA  # noqa: E402
 
-# TODO(verify at build): confirm exact GGUF repo/filename on HF. Llama-3.1-Nemotron is
-# Llama-architecture -> keeps Llama Champion eligibility. Q4_K_M is the recommended quant.
-GGUF_REPO = "unsloth/Llama-3.1-Nemotron-Nano-4B-v1.1-GGUF"
-GGUF_FILE = "Llama-3.1-Nemotron-Nano-4B-v1.1-Q4_K_M.gguf"
+# Verified on HF (June 2026). unsloth's GGUF of NVIDIA Nemotron-3 Nano 4B (the repo actually
+# exists; the older Llama-3.1-Nemotron-Nano GGUF id 404s). Q8_0 (~4.3GB, near-fp16) over Q4_K_M:
+# ZeroGPU has ~48GB VRAM so size is a non-issue, and the better precision helps the "Eat That
+# Frog" prioritization reasoning. filename is a glob; Llama.from_pretrained resolves the exact
+# file. (Hard floor is Q4 — sub-4-bit is degraded for this hybrid architecture.)
+GGUF_REPO = "unsloth/NVIDIA-Nemotron-3-Nano-4B-GGUF"
+GGUF_FILE = "*Q8_0*.gguf"
 
 N_CTX = 8192
 
@@ -45,22 +47,25 @@ _llm = None
 
 
 def _get_llm():
-    """Lazily construct the Llama model on the GPU (must run inside @spaces.GPU)."""
+    """Lazily download + construct the Llama model on the GPU (must run inside @spaces.GPU).
+
+    First call downloads the GGUF (~2.5GB) then disk-caches it, so later calls are fast.
+    """
     global _llm
     if _llm is None:
         from llama_cpp import Llama
 
-        model_path = hf_hub_download(repo_id=GGUF_REPO, filename=GGUF_FILE)
-        _llm = Llama(
-            model_path=model_path,
-            n_gpu_layers=-1,   # offload all layers to GPU
+        _llm = Llama.from_pretrained(
+            repo_id=GGUF_REPO,
+            filename=GGUF_FILE,   # glob -> resolves the exact Q4_K_M file
+            n_gpu_layers=-1,      # offload all layers to GPU
             n_ctx=N_CTX,
             verbose=False,
         )
     return _llm
 
 
-@spaces.GPU(duration=120)
+@spaces.GPU(duration=180)
 def generate_quests_raw(todos: str, theme: str) -> dict:
     """Return the model's raw JSON object (UNVALIDATED - caller must validate_and_clamp)."""
     llm = _get_llm()
