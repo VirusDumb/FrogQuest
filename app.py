@@ -18,11 +18,6 @@ from __future__ import annotations
 import json
 import os
 
-# Disable gradio SSR BEFORE importing gradio. We serve our own custom HTML at "/", so the
-# Node SSR proxy is unwanted: it adds a second event loop (the "Invalid file descriptor: -1"
-# teardown warning) and can intercept our routes. Must be set before `from gradio import ...`.
-os.environ.setdefault("GRADIO_SSR_MODE", "false")
-
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from gradio import Server
@@ -60,8 +55,8 @@ def generate_image(photo_b64: str, art_style: str, scene_prompt: str, seed: int)
     return pil_to_data_url(img)
 
 
-# Official gr.Server pattern: NO `demo` variable. Launch the Server instance directly under
-# the __main__ guard; app.launch() blocks and keeps the process alive. Defining `demo = app`
-# makes the HF runner try to host it as a Blocks too -> double launch -> the app reload-loops.
-if __name__ == "__main__":
-    app.launch(show_error=True, ssr_mode=False)
+# Launch at MODULE LEVEL (no __main__ guard) — this matches the working gr.Server+ZeroGPU
+# reference Space (ysharma/text-behind-image). HF Spaces IMPORTS app.py rather than running it
+# as __main__, so a `if __name__ == "__main__"` guard would never fire and HF's launcher would
+# loop trying to find a launchable. There is intentionally NO `demo` variable.
+app.launch(show_error=True)
