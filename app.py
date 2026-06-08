@@ -60,8 +60,8 @@ def generate_image(photo_b64: str, art_style: str, scene_prompt: str, seed: int)
     return pil_to_data_url(img)
 
 
-# Expose the launchable under the name the HF Gradio runner looks for.
-demo = app
-
+# Official gr.Server pattern: NO `demo` variable. Launch the Server instance directly under
+# the __main__ guard; app.launch() blocks and keeps the process alive. Defining `demo = app`
+# makes the HF runner try to host it as a Blocks too -> double launch -> the app reload-loops.
 if __name__ == "__main__":
     app.launch(show_error=True, ssr_mode=False)
