@@ -7,6 +7,12 @@ spaces
 transformers>=4.44.2
 accelerate
 torch
+# CUDA runtime libs the prebuilt cu124 llama-cpp-python wheel links against (libcudart.so.12,
+# libcublas.so.12, ...). Installed explicitly so the .so files definitely exist on disk; llm.py
+# then preloads them by full path. (libcudart.so.12 is ABI-compatible across all CUDA 12.x.)
+nvidia-cuda-runtime-cu12
+nvidia-cublas-cu12
+nvidia-cuda-nvrtc-cu12
 pillow
 hf-transfer
 huggingface-hub
