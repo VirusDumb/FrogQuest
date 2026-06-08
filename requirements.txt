@@ -10,6 +10,11 @@ torch
 pillow
 hf-transfer
 huggingface-hub
-# llama-cpp-python with prebuilt CUDA wheels. cu128 = RTX Pro 6000 Blackwell (ZeroGPU).
---extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu128
-llama-cpp-python
+# llama-cpp-python: install the PREBUILT CUDA wheel, never compile from source.
+# The cu128 index does not exist (404) -> pip silently falls back to a 30+ min source build.
+# cu124 is the proven index (used by the reference ZeroGPU Space) and its wheels run fine on
+# the newer ZeroGPU driver. Pin to a version that EXISTS in the index so pip can't pick a
+# PyPI sdist, and --prefer-binary forbids the source fallback.
+--prefer-binary
+--extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu124
+llama-cpp-python==0.3.28
