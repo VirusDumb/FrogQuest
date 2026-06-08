@@ -18,6 +18,11 @@ from __future__ import annotations
 import json
 import os
 
+# Disable gradio SSR BEFORE importing gradio. We serve our own custom HTML at "/", so the
+# Node SSR proxy is unwanted: it adds a second event loop (the "Invalid file descriptor: -1"
+# teardown warning) and can intercept our routes. Must be set before `from gradio import ...`.
+os.environ.setdefault("GRADIO_SSR_MODE", "false")
+
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from gradio import Server
@@ -59,4 +64,4 @@ def generate_image(photo_b64: str, art_style: str, scene_prompt: str, seed: int)
 demo = app
 
 if __name__ == "__main__":
-    app.launch(show_error=True)
+    app.launch(show_error=True, ssr_mode=False)
