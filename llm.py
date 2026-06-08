@@ -46,6 +46,26 @@ Set adventure.art_style to one shared "8-bit / 16-bit pixel-art, {theme} palette
 _llm = None
 
 
+def _preload_cuda_libs():
+    """Preload the nvidia-*-cu12 CUDA runtime libs RTLD_GLOBAL so the prebuilt llama.cpp
+    CUDA wheel can resolve libcudart.so.12 / libcublas.so.12 / etc. No-op if unavailable."""
+    import ctypes
+    import glob
+
+    try:
+        import nvidia  # namespace package provided by the nvidia-*-cu12 wheels
+    except Exception:
+        return
+    # runtime + math libs before everything else
+    for sub in ("cuda_runtime", "cublas", "cuda_nvrtc", "cuda_cupti", "cudnn"):
+        for root in list(nvidia.__path__):
+            for lib in sorted(glob.glob(f"{root}/{sub}/lib/*.so*")):
+                try:
+                    ctypes.CDLL(lib, mode=ctypes.RTLD_GLOBAL)
+                except OSError:
+                    pass
+
+
 def _get_llm():
     """Lazily download + construct the Llama model on the GPU (must run inside @spaces.GPU).
 
@@ -53,6 +73,13 @@ def _get_llm():
     """
     global _llm
     if _llm is None:
+        # The prebuilt CUDA llama-cpp-python wheel links libcudart.so.12 / libcublas etc., which
+        # ship inside the nvidia-*-cu12 packages torch pulls in but are NOT on the loader path.
+        # Without help you get "libcudart.so.12: cannot open shared object file".
+        # 1) importing torch loads many of them RTLD_GLOBAL;
+        # 2) belt-and-suspenders: explicitly preload the nvidia-* CUDA libs too.
+        import torch  # noqa: F401
+        _preload_cuda_libs()
         from llama_cpp import Llama
 
         _llm = Llama.from_pretrained(
