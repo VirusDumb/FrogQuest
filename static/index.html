@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="cyberpunk">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FrogQuest</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="scanlines" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <h1 class="logo">FROG<span>QUEST</span></h1>
+    <button id="settings-btn" class="pix-btn small" hidden>SETTINGS</button>
+  </header>
+
+  <!-- FIRST RUN: photo + theme -->
+  <main id="screen-onboard" class="screen" hidden>
+    <div class="panel">
+      <h2 class="panel-title">NEW HERO</h2>
+      <p class="hint">Upload a photo so you become the hero of every quest. It stays in your
+        browser — sent to the GPU only to draw your scenes, never stored on a server.</p>
+
+      <label class="uploader" id="photo-drop">
+        <input type="file" id="photo-input" accept="image/*" hidden />
+        <img id="photo-preview" alt="" hidden />
+        <span id="photo-placeholder">▣ CLICK TO UPLOAD PHOTO</span>
+      </label>
+
+      <h3 class="panel-subtitle">CHOOSE YOUR WORLD</h3>
+      <div class="theme-grid" id="theme-grid">
+        <button class="theme-card" data-theme="cyberpunk">
+          <span class="theme-emoji">🌃</span><span>CYBERPUNK</span>
+        </button>
+        <button class="theme-card" data-theme="fantasy">
+          <span class="theme-emoji">🏰</span><span>FANTASY</span>
+        </button>
+        <button class="theme-card" data-theme="space">
+          <span class="theme-emoji">🚀</span><span>SPACE</span>
+        </button>
+      </div>
+
+      <button id="begin-btn" class="pix-btn primary" disabled>BEGIN ADVENTURE ▶</button>
+    </div>
+  </main>
+
+  <!-- MAIN: goals -> quest log -->
+  <main id="screen-app" class="screen" hidden>
+    <section class="panel compose">
+      <h2 class="panel-title">TELL THE ORACLE YOUR PLANS</h2>
+      <textarea id="todos-input" rows="5"
+        placeholder="e.g. Finish the quarterly report (due Friday), reply to 3 emails, book dentist, start gym routine, learn one chord on guitar..."></textarea>
+      <button id="generate-btn" class="pix-btn primary">⚔ FORGE QUEST LOG</button>
+    </section>
+
+    <section id="adventure-header" class="adventure-header" hidden>
+      <h2 id="adventure-title"></h2>
+    </section>
+
+    <section id="quest-log" class="quest-log" aria-live="polite"></section>
+  </main>
+
+  <!-- status / loading overlay -->
+  <div id="overlay" class="overlay" hidden>
+    <div class="overlay-box">
+      <div class="loader"></div>
+      <p id="overlay-msg">LOADING…</p>
+    </div>
+  </div>
+
+  <!-- card template -->
+  <template id="quest-card-tpl">
+    <article class="quest-card">
+      <div class="quest-art">
+        <img class="quest-img" alt="" hidden />
+        <div class="quest-art-empty">
+          <span class="art-glyph">🗺</span>
+          <button class="pix-btn small gen-img-btn">GENERATE SCENE</button>
+        </div>
+      </div>
+      <div class="quest-body">
+        <div class="quest-badges">
+          <span class="badge frog-badge" hidden>🐸 THE FROG</span>
+          <span class="badge bonus-badge" hidden>✦ BONUS · OPTIONAL</span>
+          <span class="badge group-badge" hidden></span>
+        </div>
+        <h3 class="quest-title"></h3>
+        <p class="quest-narrative"></p>
+        <p class="quest-task"></p>
+        <div class="quest-foot">
+          <span class="xp"></span>
+        </div>
+      </div>
+    </article>
+  </template>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

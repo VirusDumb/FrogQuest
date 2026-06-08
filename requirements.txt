@@ -1,0 +1,15 @@
+# FrogQuest — HF Space (ZeroGPU) dependencies
+# NOTE: Flux2KleinPipeline lands in diffusers >= 0.38; install from git until the release wheel
+# exposing it is confirmed on the index.
+git+https://github.com/huggingface/diffusers.git
+gradio>=5.0
+spaces
+transformers>=4.44.2
+accelerate
+torch
+pillow
+hf-transfer
+huggingface-hub
+# llama-cpp-python with prebuilt CUDA wheels. cu128 = RTX Pro 6000 Blackwell (ZeroGPU).
+--extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu128
+llama-cpp-python
