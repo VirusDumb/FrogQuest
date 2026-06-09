@@ -9,7 +9,7 @@ python_version: '3.12'
 app_file: app.py
 pinned: true
 license: apache-2.0
-short_description: A text-image based RPG built to help you fight procrastination
+short_description: A text-image based RPG built to help fight procrastination
 ---
 
 Check out the configuration reference at https://huggingface.co/docs/hub/spaces-config-reference
