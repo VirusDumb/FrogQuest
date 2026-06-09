@@ -49,11 +49,19 @@ _LLAMA_INDEX = "https://abetlen.github.io/llama-cpp-python/whl/cu124"
 
 image = (
     modal.Image.debian_slim(python_version="3.12")
+    .apt_install("git")  # needed to pip-install diffusers from its git URL
     .pip_install(
         "git+https://github.com/huggingface/diffusers.git",  # Flux2KleinPipeline (>=0.38)
         "transformers>=4.44.2",
         "accelerate",            # required by enable_model_cpu_offload()
         "torch",
+        # CUDA runtime libs the prebuilt cu124 llama-cpp wheel links against (libcudart.so.12,
+        # libcublas.so.12, ...). Installed explicitly so the .so files exist on disk; preload_cuda_libs()
+        # then loads them RTLD_GLOBAL before `from llama_cpp import Llama`. (Same set as the Space's
+        # requirements.txt — torch alone does not reliably put libcudart.so.12 on the loader path.)
+        "nvidia-cuda-runtime-cu12",
+        "nvidia-cublas-cu12",
+        "nvidia-cuda-nvrtc-cu12",
         "pillow",
         "sentencepiece",         # FLUX.2 text-encoder tokenizer deps (belt-and-suspenders)
         "protobuf",
@@ -126,20 +134,27 @@ class LLM:
         return parsed
 
 
-@app.cls(gpu=FLUX_GPU, image=image, volumes={CACHE_DIR: vol}, scaledown_window=300)
+@app.cls(gpu=FLUX_GPU, image=image, volumes={CACHE_DIR: vol},
+         scaledown_window=300, enable_memory_snapshot=True)
 class Flux:
-    @modal.enter()
-    def _load(self):
+    @modal.enter(snap=True)
+    def _load_cpu(self):
+        # The heavy part: read + deserialize ~23GB from the Volume into CPU RAM. This is captured
+        # in the memory snapshot, so later cold starts RESTORE it instead of redoing the load.
+        # MUST NOT touch CUDA here — snapshots are CPU-only.
         vol.reload()
         import torch
         from diffusers import Flux2KleinPipeline
 
         self._torch = torch
-        pipe = Flux2KleinPipeline.from_pretrained(MODEL_ID, torch_dtype=torch.bfloat16)
-        # 24GB card vs ~23GB model: offload to fit with headroom for activations.
-        pipe.enable_model_cpu_offload()
-        self.pipe = pipe
-        vol.commit()  # persist the freshly downloaded FLUX weights (no-op if already cached)
+        self.pipe = Flux2KleinPipeline.from_pretrained(MODEL_ID, torch_dtype=torch.bfloat16)
+        vol.commit()  # persist freshly downloaded FLUX weights (no-op if already cached)
+
+    @modal.enter(snap=False)
+    def _to_gpu(self):
+        # Runs on every wake: just the fast PCIe copy of the already-loaded weights into VRAM.
+        # Loads the FULL model resident (no offload) -> no per-gen streaming, so generation is fast.
+        self.pipe.to("cuda")
 
     def _gen(self, prompt, image, seed):
         gen = self._torch.Generator("cuda").manual_seed(int(seed))
