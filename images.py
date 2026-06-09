@@ -67,6 +67,13 @@ def _get_pipe():
     return _pipe
 
 
+def _gpu_duration(*args, **kwargs) -> int:
+    """Dynamic ZeroGPU reservation: the warm path (pipeline already loaded) only needs ~30s, but
+    the FIRST call also loads ~13GB of weights into memory, so give it more headroom to avoid a
+    cold-start timeout. ZeroGPU calls this with the decorated function's args (ignored here)."""
+    return 30 if _pipe is not None else 90
+
+
 def _gen(prompt: str, image, seed: int) -> Image.Image:
     pipe = _get_pipe()
     if not _offloaded:
@@ -84,7 +91,7 @@ def _gen(prompt: str, image, seed: int) -> Image.Image:
     return result.images[0]
 
 
-@spaces.GPU(duration=60)
+@spaces.GPU(duration=_gpu_duration)
 def initial_image(user_photo: Image.Image, art_style: str, scene_prompt: str, seed: int) -> Image.Image:
     """Generate the quest's initial scene with the user as the hero (photo as reference)."""
     prompt = (
@@ -94,7 +101,7 @@ def initial_image(user_photo: Image.Image, art_style: str, scene_prompt: str, se
     return _gen(prompt, image=[user_photo], seed=seed)
 
 
-@spaces.GPU(duration=60)
+@spaces.GPU(duration=_gpu_duration)
 def edit_image(base_image: Image.Image, edit_instruction: str, art_style: str, seed: int) -> Image.Image:
     """NEXT PASS (priority 5): edit the existing image into a success/failure state."""
     prompt = f"{art_style}. {edit_instruction}"
