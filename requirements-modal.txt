@@ -1,0 +1,11 @@
+# OPTIONAL lean dependency set for running the HF Space in MODAL mode (FROGQUEST_BACKEND=modal).
+#
+# In modal mode the Space runs on CPU-basic and offloads ALL GPU work to Modal, so it never
+# imports torch / diffusers / llama-cpp. Swapping requirements.txt for this file (rename it to
+# requirements.txt on the Space) skips installing those heavy libs -> much faster Space builds.
+# The default requirements.txt keeps both sets so a single push works in either mode.
+gradio>=5.0
+spaces
+pillow
+huggingface-hub
+modal

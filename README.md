@@ -29,6 +29,29 @@ boss quest you face first.
 Your photo and quest state live **only in your browser** (localStorage); the photo is sent to the
 GPU transiently for generation and is never stored server-side.
 
-**Set the Space hardware to ZeroGPU.** First quest generation cold-downloads the model GGUF
-(~60-90s), then runs fast.
+### GPU backend (ZeroGPU or Modal)
+
+The GPU work (quest JSON + images) runs through a pluggable backend chosen by the
+`FROGQUEST_BACKEND` env var. The frontend, signatures, and behavior are identical either way.
+
+**`zerogpu` (default).** Everything runs in-Space on ZeroGPU.
+- Set the Space hardware to **ZeroGPU**.
+- First quest generation cold-downloads the models, then runs fast.
+- Subject to ZeroGPU daily quotas (anon 2 min, free 5 min, PRO 40 min per day).
+
+**`modal` (opt-in).** The Space runs on CPU-basic and offloads GPU work to [Modal](https://modal.com)
+(dedicated GPU, pay-per-second, no quota). Switching is **two steps** — the env var alone does NOT
+change hardware:
+1. Set the Space hardware to **CPU basic**.
+2. Add a Space **variable** `FROGQUEST_BACKEND=modal`.
+
+One-time Modal setup:
+1. `pip install modal` and `modal token new` (authenticate).
+2. `modal deploy modal_app.py` (deploys the `frogquest` app: an `LLM` class + a `Flux` class).
+3. Add `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` as Space **secrets** so the Space can call Modal.
+4. Optional: set `FROGQUEST_MODAL_FLUX_GPU` before `modal deploy` to pick the image GPU
+   (default `A10G`; `L4` cheaper; `L40S`/`A100-40GB` if it OOMs).
+
+Optional: rename `requirements-modal.txt` → `requirements.txt` on the Space to skip installing the
+heavy GPU libs (torch/diffusers/llama-cpp) and speed up CPU-basic builds.
 

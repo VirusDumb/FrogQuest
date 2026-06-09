@@ -16,6 +16,9 @@ nvidia-cuda-nvrtc-cu12
 pillow
 hf-transfer
 huggingface-hub
+# Modal client — only used when FROGQUEST_BACKEND=modal (the Space forwards GPU work to Modal).
+# Harmless in the default zerogpu mode (imported lazily inside the wrapper functions only).
+modal
 # llama-cpp-python: install the PREBUILT CUDA wheel, never compile from source.
 # The cu128 index does not exist (404) -> pip silently falls back to a 30+ min source build.
 # cu124 is the proven index (used by the reference ZeroGPU Space) and its wheels run fine on

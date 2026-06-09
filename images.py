@@ -1,48 +1,51 @@
-"""FLUX.2 [klein] 4B image pipeline (diffusers, ZeroGPU).
+"""FLUX.2 [klein] 4B image pipeline. Pluggable GPU backend.
 
 One model, one `image=` parameter does both jobs:
   - initial generation: image=[user_photo]  (a LIST -> multi-reference; puts the user in the scene)
   - edit (next pass):    image=base_image    (a single image -> instruction-guided edit)
 
-Shared art_style + a fixed per-adventure seed give every quest a cohesive look. Always EDIT
-the initial image for success/failure states (consistency) - never text-to-image from scratch.
+Shared art_style + a fixed per-adventure seed give every quest a cohesive look. Always EDIT the
+initial image for success/failure states (consistency) - never text-to-image from scratch.
 
-Pipeline loaded at module level; CUDA emulation makes that safe outside @spaces.GPU. The
-actual .to("cuda") + inference happen inside the GPU-decorated functions.
+FROGQUEST_BACKEND selects WHERE inference runs (public functions identical either way):
+  - "zerogpu" (default): diffusers inside @spaces.GPU on the HF Space's ZeroGPU.
+  - "modal": forward to a deployed Modal class (see modal_app.py); the Space runs on CPU-basic.
+
+IMPORTANT: torch / diffusers are imported LAZILY (inside _get_pipe/_gen), and the weight prefetch
+is gated to the zerogpu backend, so importing this module on a CPU-basic Space (modal backend)
+drags in nothing heavy and downloads nothing.
 """
 from __future__ import annotations
 
 import base64
 import io
+import os
 
-import spaces
-import torch
-from diffusers import Flux2KleinPipeline
-from PIL import Image
+from PIL import Image  # light; used by the CPU-side data-url helpers and type hints
 
-MODEL_ID = "black-forest-labs/FLUX.2-klein-4B"  # verified: ungated, Apache 2.0
-# Quality config:
-#   - precision: bf16 on GPUs that support it (ZeroGPU/Blackwell = klein's NATIVE dtype, best
-#     quality). On a Turing GPU like T4 (no bf16) we fall back to fp16 — see _get_pipe.
-#   - steps: 4 is the model card's recommended value because klein is DISTILLED; raising it
-#     does not improve a distilled model (and can hurt).
-#   - there is no "context length" for a diffusion model.
-#   - resolution is the only real speed/quality knob; 768 keeps generation fast.
-STEPS = 4
-GUIDANCE = 4.0
-# Generated-scene resolution — the one real speed knob (time scales ~with pixel count).
-# 384 is ~25% the work of 768 (≈4x faster) and matches the UI's ~380px display, so nothing
-# visible is lost. Must stay a multiple of 16 (FLUX requirement) — that's why 384, not 380.
-MAX_SIDE = 384
-LOW_VRAM_GB = 24  # at/below this (e.g. T4 16GB) use fp16 + CPU offload so ~13GB of weights fit
+from gpu_shared import (
+    GUIDANCE,
+    LOW_VRAM_GB,
+    MAX_SIDE,
+    MODEL_ID,
+    STEPS,
+    build_edit_prompt,
+    build_initial_prompt,
+)
+
+BACKEND = os.environ.get("FROGQUEST_BACKEND", "zerogpu").lower()
+if BACKEND != "modal":  # the local/ZeroGPU path (default + any unrecognized value) needs the decorator
+    import spaces
 
 # Best-effort: pre-fetch the weights at startup so the first @spaces.GPU call doesn't pay the
-# multi-GB download out of its (metered, on ZeroGPU) duration. No-op offline / on fresh checkout.
-try:
-    from huggingface_hub import snapshot_download
-    snapshot_download(MODEL_ID)
-except Exception:
-    pass
+# multi-GB download out of its (metered, on ZeroGPU) duration. ZeroGPU-only — a CPU-basic Space
+# (modal backend) must NOT pull ~23GB. No-op offline / on a fresh local checkout.
+if BACKEND != "modal":
+    try:
+        from huggingface_hub import snapshot_download
+        snapshot_download(MODEL_ID)
+    except Exception:
+        pass
 
 _pipe = None
 _offloaded = False  # True when we used CPU offload (small GPU) instead of a full .to("cuda")
@@ -50,24 +53,28 @@ _offloaded = False  # True when we used CPU offload (small GPU) instead of a ful
 
 def _get_pipe():
     """Construct the pipeline lazily INSIDE the GPU call so we can read the REAL device's caps
-    and adapt — this is what lets ONE codebase run on both ZeroGPU (Blackwell, 48GB, native
-    bf16) and a small standard GPU like T4 (Turing, 16GB, fp16 + CPU offload). Just flip the
-    hardware in the Space settings; no code change needed."""
+    and adapt — bf16 on Blackwell (ZeroGPU), fp16 on Turing, CPU offload when VRAM is tight. torch
+    and diffusers are imported here (not at module top) so the modal backend never loads them."""
     global _pipe, _offloaded
     if _pipe is None:
+        import torch
+        from diffusers import Flux2KleinPipeline
+
         bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
-        dtype = torch.bfloat16 if bf16 else torch.float16  # T4 (Turing) has no bf16
+        dtype = torch.bfloat16 if bf16 else torch.float16  # Turing (T4) has no bf16
         _pipe = Flux2KleinPipeline.from_pretrained(MODEL_ID, torch_dtype=dtype)
         vram_gb = (torch.cuda.get_device_properties(0).total_memory / 1e9
                    if torch.cuda.is_available() else 0)
         if 0 < vram_gb < LOW_VRAM_GB:
-            # Small GPU: stream modules GPU<-CPU per step so the weights fit in ~16GB VRAM.
+            # Small GPU: stream modules GPU<-CPU per step so the ~23GB of weights fit in ~24GB VRAM.
             _pipe.enable_model_cpu_offload()
             _offloaded = True
     return _pipe
 
 
 def _gen(prompt: str, image, seed: int) -> Image.Image:
+    import torch
+
     pipe = _get_pipe()
     if not _offloaded:
         pipe.to("cuda")  # full-residency path (big GPU); offload manages its own device moves
@@ -84,21 +91,39 @@ def _gen(prompt: str, image, seed: int) -> Image.Image:
     return result.images[0]
 
 
-@spaces.GPU(duration=30)
-def initial_image(user_photo: Image.Image, art_style: str, scene_prompt: str, seed: int) -> Image.Image:
+# ----------------------------- local (in-Space, ZeroGPU) implementations -----------------------------
+
+def _initial_image_local(user_photo: Image.Image, art_style: str, scene_prompt: str, seed: int) -> Image.Image:
     """Generate the quest's initial scene with the user as the hero (photo as reference)."""
-    prompt = (
-        f"{art_style}. {scene_prompt}. "
-        "The hero is the person shown in the reference image, in this style and scene."
-    )
-    return _gen(prompt, image=[user_photo], seed=seed)
+    return _gen(build_initial_prompt(art_style, scene_prompt), image=[user_photo], seed=seed)
 
 
-@spaces.GPU(duration=30)
-def edit_image(base_image: Image.Image, edit_instruction: str, art_style: str, seed: int) -> Image.Image:
-    """NEXT PASS (priority 5): edit the existing image into a success/failure state."""
-    prompt = f"{art_style}. {edit_instruction}"
-    return _gen(prompt, image=base_image, seed=seed)
+def _edit_image_local(base_image: Image.Image, edit_instruction: str, art_style: str, seed: int) -> Image.Image:
+    """Edit the existing image into a success/failure state."""
+    return _gen(build_edit_prompt(art_style, edit_instruction), image=base_image, seed=seed)
+
+
+# ----------------------------- modal (off-Space) wrappers -----------------------------
+
+def _initial_image_modal(user_photo: Image.Image, art_style: str, scene_prompt: str, seed: int) -> Image.Image:
+    import modal
+    flux = modal.Cls.from_name("frogquest", "Flux")()
+    return flux.initial.remote(user_photo, art_style, scene_prompt, seed)
+
+
+def _edit_image_modal(base_image: Image.Image, edit_instruction: str, art_style: str, seed: int) -> Image.Image:
+    import modal
+    flux = modal.Cls.from_name("frogquest", "Flux")()
+    return flux.edit.remote(base_image, edit_instruction, art_style, seed)
+
+
+# ----------------------------- bind public names from the backend -----------------------------
+if BACKEND == "modal":
+    initial_image = _initial_image_modal
+    edit_image = _edit_image_modal
+else:
+    initial_image = spaces.GPU(duration=30)(_initial_image_local)
+    edit_image = spaces.GPU(duration=30)(_edit_image_local)
 
 
 # --- base64 <-> PIL helpers (photo arrives transiently as a data URL; nothing is persisted) ---
