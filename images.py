@@ -7,17 +7,13 @@ One model, one `image=` parameter does both jobs:
 Shared art_style + a fixed per-adventure seed give every quest a cohesive look. Always EDIT
 the initial image for success/failure states (consistency) - never text-to-image from scratch.
 
-Loading happens at MODULE LEVEL (startup), incl. `.to("cuda")`. Outside @spaces.GPU, ZeroGPU
-runs a CUDA-emulation mode, so the placement is recorded now and realized on the real GPU when
-it attaches per call. This keeps the ~13GB load OFF the metered GPU clock (the @spaces.GPU call
-only pays for inference) and is the pattern HF recommends — lazy-loading inside the call is
-"significantly less efficient" (and made every generation slow).
+Pipeline loaded at module level; CUDA emulation makes that safe outside @spaces.GPU. The
+actual .to("cuda") + inference happen inside the GPU-decorated functions.
 """
 from __future__ import annotations
 
 import base64
 import io
-import os
 
 import spaces
 import torch
@@ -71,13 +67,6 @@ def _get_pipe():
     return _pipe
 
 
-def _gpu_duration(*args, **kwargs) -> int:
-    """Dynamic ZeroGPU reservation: the warm path (pipeline already loaded) only needs ~30s, but
-    the FIRST call also loads ~13GB of weights into memory, so give it more headroom to avoid a
-    cold-start timeout. ZeroGPU calls this with the decorated function's args (ignored here)."""
-    return 30 if _pipe is not None else 90
-
-
 def _gen(prompt: str, image, seed: int) -> Image.Image:
     pipe = _get_pipe()
     if not _offloaded:
@@ -95,7 +84,7 @@ def _gen(prompt: str, image, seed: int) -> Image.Image:
     return result.images[0]
 
 
-@spaces.GPU(duration=_gpu_duration)
+@spaces.GPU(duration=15)
 def initial_image(user_photo: Image.Image, art_style: str, scene_prompt: str, seed: int) -> Image.Image:
     """Generate the quest's initial scene with the user as the hero (photo as reference)."""
     prompt = (
@@ -105,7 +94,7 @@ def initial_image(user_photo: Image.Image, art_style: str, scene_prompt: str, se
     return _gen(prompt, image=[user_photo], seed=seed)
 
 
-@spaces.GPU(duration=_gpu_duration)
+@spaces.GPU(duration=15)
 def edit_image(base_image: Image.Image, edit_instruction: str, art_style: str, seed: int) -> Image.Image:
     """NEXT PASS (priority 5): edit the existing image into a success/failure state."""
     prompt = f"{art_style}. {edit_instruction}"
