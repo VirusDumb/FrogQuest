@@ -21,30 +21,53 @@ from diffusers import Flux2KleinPipeline
 from PIL import Image
 
 MODEL_ID = "black-forest-labs/FLUX.2-klein-4B"  # verified: ungated, Apache 2.0
-# Quality config — already running at klein's best:
-#   - precision: full bfloat16 weights (the model's NATIVE dtype, NOT quantized). No Q4/Q8
-#     tradeoff like the GGUF LLM has — this is the highest-quality way to run it.
+# Quality config:
+#   - precision: bf16 on GPUs that support it (ZeroGPU/Blackwell = klein's NATIVE dtype, best
+#     quality). On a Turing GPU like T4 (no bf16) we fall back to fp16 — see _get_pipe.
 #   - steps: 4 is the model card's recommended value because klein is DISTILLED; raising it
 #     does not improve a distilled model (and can hurt).
 #   - there is no "context length" for a diffusion model.
-#   - resolution is the only real speed/quality knob; 768 keeps ZeroGPU generation fast.
+#   - resolution is the only real speed/quality knob; 768 keeps generation fast.
 STEPS = 4
 GUIDANCE = 4.0
 MAX_SIDE = 768  # generated-scene resolution (the one quality/speed knob)
+LOW_VRAM_GB = 24  # at/below this (e.g. T4 16GB) use fp16 + CPU offload so ~13GB of weights fit
+
+# Best-effort: pre-fetch the weights at startup so the first @spaces.GPU call doesn't pay the
+# multi-GB download out of its (metered, on ZeroGPU) duration. No-op offline / on fresh checkout.
+try:
+    from huggingface_hub import snapshot_download
+    snapshot_download(MODEL_ID)
+except Exception:
+    pass
 
 _pipe = None
+_offloaded = False  # True when we used CPU offload (small GPU) instead of a full .to("cuda")
 
 
 def _get_pipe():
-    global _pipe
+    """Construct the pipeline lazily INSIDE the GPU call so we can read the REAL device's caps
+    and adapt — this is what lets ONE codebase run on both ZeroGPU (Blackwell, 48GB, native
+    bf16) and a small standard GPU like T4 (Turing, 16GB, fp16 + CPU offload). Just flip the
+    hardware in the Space settings; no code change needed."""
+    global _pipe, _offloaded
     if _pipe is None:
-        _pipe = Flux2KleinPipeline.from_pretrained(MODEL_ID, torch_dtype=torch.bfloat16)
+        bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
+        dtype = torch.bfloat16 if bf16 else torch.float16  # T4 (Turing) has no bf16
+        _pipe = Flux2KleinPipeline.from_pretrained(MODEL_ID, torch_dtype=dtype)
+        vram_gb = (torch.cuda.get_device_properties(0).total_memory / 1e9
+                   if torch.cuda.is_available() else 0)
+        if 0 < vram_gb < LOW_VRAM_GB:
+            # Small GPU: stream modules GPU<-CPU per step so the weights fit in ~16GB VRAM.
+            _pipe.enable_model_cpu_offload()
+            _offloaded = True
     return _pipe
 
 
 def _gen(prompt: str, image, seed: int) -> Image.Image:
     pipe = _get_pipe()
-    pipe.to("cuda")
+    if not _offloaded:
+        pipe.to("cuda")  # full-residency path (big GPU); offload manages its own device moves
     generator = torch.Generator("cuda").manual_seed(int(seed))
     result = pipe(
         prompt=prompt,
@@ -58,7 +81,7 @@ def _gen(prompt: str, image, seed: int) -> Image.Image:
     return result.images[0]
 
 
-@spaces.GPU(duration=240)
+@spaces.GPU(duration=60)
 def initial_image(user_photo: Image.Image, art_style: str, scene_prompt: str, seed: int) -> Image.Image:
     """Generate the quest's initial scene with the user as the hero (photo as reference)."""
     prompt = (
@@ -68,7 +91,7 @@ def initial_image(user_photo: Image.Image, art_style: str, scene_prompt: str, se
     return _gen(prompt, image=[user_photo], seed=seed)
 
 
-@spaces.GPU(duration=240)
+@spaces.GPU(duration=60)
 def edit_image(base_image: Image.Image, edit_instruction: str, art_style: str, seed: int) -> Image.Image:
     """NEXT PASS (priority 5): edit the existing image into a success/failure state."""
     prompt = f"{art_style}. {edit_instruction}"

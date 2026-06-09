@@ -26,10 +26,24 @@ from schema import INTENT_SCHEMA, RESPONSE_SCHEMA  # noqa: E402
 GGUF_REPO = "unsloth/NVIDIA-Nemotron-3-Nano-4B-GGUF"
 GGUF_FILE = "*Q8_0*.gguf"
 
-# 128k context. Nemotron Nano 4B supports up to 131072 tokens; ZeroGPU (~48GB) easily holds
-# the KV cache for a 4B model at this length. Our prompts are tiny, but this leaves huge
-# headroom for long to-do lists and growing quest-log context in the chat router.
-N_CTX = 131072
+# Context length is hardware-adaptive (chosen in _get_llm from the REAL device's VRAM). On a big
+# GPU (ZeroGPU, 48GB) we use the full 128k Nemotron supports; on a small standard GPU (e.g. T4
+# 16GB) a 128k KV cache won't fit alongside FLUX, so we drop to 16k — still vastly more than this
+# app's tiny prompts ever need. This is one half of the ZeroGPU<->T4 portability (see images.py).
+N_CTX = 131072          # big GPUs (ZeroGPU)
+N_CTX_SMALL = 16384     # small GPUs (T4 & similar)
+LOW_VRAM_GB = 24        # at/below this, treat the GPU as "small" (T4 = 16GB)
+
+# Best-effort: warm the HF cache at startup so the FIRST @spaces.GPU call doesn't spend its
+# (metered, on ZeroGPU) duration downloading ~4GB. No-op if offline or on a fresh local checkout
+# — the model still lazy-loads from cache/network inside the GPU call either way.
+try:
+    from huggingface_hub import hf_hub_download, list_repo_files  # noqa: E402
+    _gguf = next((f for f in list_repo_files(GGUF_REPO) if "Q8_0" in f and f.endswith(".gguf")), None)
+    if _gguf:
+        hf_hub_download(GGUF_REPO, _gguf)
+except Exception:
+    pass
 
 SYSTEM_PROMPT = """You are FrogQuest's quest designer. Convert the user's real to-do list into a themed text-adventure quest log and OUTPUT JSON ONLY - no prose, no markdown, no code.
 
@@ -110,17 +124,20 @@ def _get_llm():
         _preload_cuda_libs()
         from llama_cpp import Llama
 
+        vram_gb = (torch.cuda.get_device_properties(0).total_memory / 1e9
+                   if torch.cuda.is_available() else 0)
+        n_ctx = N_CTX if vram_gb >= LOW_VRAM_GB else N_CTX_SMALL
         _llm = Llama.from_pretrained(
             repo_id=GGUF_REPO,
-            filename=GGUF_FILE,   # glob -> resolves the exact Q4_K_M file
-            n_gpu_layers=-1,      # offload all layers to GPU
-            n_ctx=N_CTX,
+            filename=GGUF_FILE,   # glob -> resolves the exact Q8_0 file (warmed at import)
+            n_gpu_layers=-1,      # offload all layers (Q8 4B ~4.3GB fits even on a T4)
+            n_ctx=n_ctx,
             verbose=False,
         )
     return _llm
 
 
-@spaces.GPU(duration=180)
+@spaces.GPU(duration=70)
 def generate_quests_raw(todos: str, theme: str) -> dict:
     """Return the model's raw JSON object (UNVALIDATED - caller must validate_and_clamp)."""
     llm = _get_llm()
@@ -140,7 +157,7 @@ def generate_quests_raw(todos: str, theme: str) -> dict:
     return _extract_json(content)
 
 
-@spaces.GPU(duration=60)
+@spaces.GPU(duration=45)
 def route_intent(message: str, context: str) -> dict:
     """Classify one Frog Master chat message into {intent, target_task?, reason?}.
 

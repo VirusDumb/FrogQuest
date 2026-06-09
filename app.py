@@ -340,10 +340,15 @@ def chat_send(message, quests, adventure, theme, photo, selected_id, images, bro
         raise gr.Error(_import_error_message())
     theme = theme if theme in THEMES else "fantasy"
 
-    intent = route_intent(message, _chat_context(quests, selected_id))
-    kind = intent.get("intent", "unknown")
+    # Skip the (GPU) intent classifier when there's no log yet — the only sensible action is to
+    # forge one. Saves a whole GPU reservation on the most common first message.
+    if not quests:
+        intent, kind = {}, "forge"
+    else:
+        intent = route_intent(message, _chat_context(quests, selected_id))
+        kind = intent.get("intent", "unknown")
 
-    if kind == "forge" or (kind == "add_tasks" and not quests):
+    if kind == "forge":
         q, a, fid, im, sc, de, st, b2 = _do_forge(message, theme, photo, browser)
         return ("", q, a, fid, im, sc, de, st, b2)
 
@@ -527,7 +532,7 @@ with gr.Blocks(title="FrogQuest") as demo:
         )
         send_btn = gr.Button("SEND ▶", elem_classes=["pix-btn", "primary", "fq-chat-send"])
     gr.HTML('<p class="fq-chat-hint">e.g. "Finish the report, reply to emails, book dentist" · '
-            '"I finished the report" · "Couldn\'t do the gym — too tired"</p>')
+            '"I finished the report" · "Couldn\'t do the gym — too tired"</p><p>Where to Start, Where to Break and let Go,<br>Where to change <br>Where to look and to grow </p>')
 
     # ---------- wiring ----------
     photo_image.upload(upload_photo, [photo_image, browser], [photo_state, browser])
