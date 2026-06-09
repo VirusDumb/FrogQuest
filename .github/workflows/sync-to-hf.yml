@@ -1,0 +1,26 @@
+name: Sync to Hugging Face Space
+
+# GitHub is the source of truth. Every push to main (and manual runs) mirror the
+# repo to the HF Space. Requires a repo secret HF_TOKEN = a HF *write* token that
+# has access to the build-small-hackathon org Space.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  sync-to-hub:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history so the push isn't rejected as non-fast-forward
+          lfs: true
+      - name: Push to HF Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        # --force makes GitHub authoritative: any commits made directly on the Space
+        # (e.g. via the HF web editor) are overwritten. Drop --force if you'd rather
+        # the push fail on divergence so you can reconcile by hand.
+        run: |
+          git push --force "https://HF_USERNAME:${HF_TOKEN}@huggingface.co/spaces/build-small-hackathon/FrogQuest" main
