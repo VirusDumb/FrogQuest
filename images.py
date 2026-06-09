@@ -30,7 +30,10 @@ MODEL_ID = "black-forest-labs/FLUX.2-klein-4B"  # verified: ungated, Apache 2.0
 #   - resolution is the only real speed/quality knob; 768 keeps generation fast.
 STEPS = 4
 GUIDANCE = 4.0
-MAX_SIDE = 768  # generated-scene resolution (the one quality/speed knob)
+# Generated-scene resolution — the one real speed knob (time scales ~with pixel count).
+# 384 is ~25% the work of 768 (≈4x faster) and matches the UI's ~380px display, so nothing
+# visible is lost. Must stay a multiple of 16 (FLUX requirement) — that's why 384, not 380.
+MAX_SIDE = 384
 LOW_VRAM_GB = 24  # at/below this (e.g. T4 16GB) use fp16 + CPU offload so ~13GB of weights fit
 
 # Best-effort: pre-fetch the weights at startup so the first @spaces.GPU call doesn't pay the
