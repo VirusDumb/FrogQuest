@@ -84,7 +84,7 @@ def _gen(prompt: str, image, seed: int) -> Image.Image:
     return result.images[0]
 
 
-@spaces.GPU(duration=15)
+@spaces.GPU(duration=30)
 def initial_image(user_photo: Image.Image, art_style: str, scene_prompt: str, seed: int) -> Image.Image:
     """Generate the quest's initial scene with the user as the hero (photo as reference)."""
     prompt = (
@@ -94,7 +94,7 @@ def initial_image(user_photo: Image.Image, art_style: str, scene_prompt: str, se
     return _gen(prompt, image=[user_photo], seed=seed)
 
 
-@spaces.GPU(duration=15)
+@spaces.GPU(duration=30)
 def edit_image(base_image: Image.Image, edit_instruction: str, art_style: str, seed: int) -> Image.Image:
     """NEXT PASS (priority 5): edit the existing image into a success/failure state."""
     prompt = f"{art_style}. {edit_instruction}"
