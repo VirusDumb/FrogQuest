@@ -26,7 +26,10 @@ from schema import INTENT_SCHEMA, RESPONSE_SCHEMA  # noqa: E402
 GGUF_REPO = "unsloth/NVIDIA-Nemotron-3-Nano-4B-GGUF"
 GGUF_FILE = "*Q8_0*.gguf"
 
-N_CTX = 8192
+# 128k context. Nemotron Nano 4B supports up to 131072 tokens; ZeroGPU (~48GB) easily holds
+# the KV cache for a 4B model at this length. Our prompts are tiny, but this leaves huge
+# headroom for long to-do lists and growing quest-log context in the chat router.
+N_CTX = 131072
 
 SYSTEM_PROMPT = """You are FrogQuest's quest designer. Convert the user's real to-do list into a themed text-adventure quest log and OUTPUT JSON ONLY - no prose, no markdown, no code.
 
@@ -37,8 +40,8 @@ Apply the "Eat That Frog" method:
 
 For EVERY quest write vivid {theme}-themed, 8-bit pixel-art image instructions where the USER is the hero:
 - initial_image_prompt: the hero facing the challenge (scene only - the renderer adds the user's face from a photo; do NOT describe their face).
-- success_edit: a SHORT edit instruction turning the initial scene victorious (same hero, same scene).
-- failure_edit: a SHORT, FORGIVING edit instruction - the hero retreats to fight another day. Never shaming.
+- success_edit: edit instruction showing how the initial scene would look victorious.
+- failure_edit: a FORGIVING edit instruction - the hero retreats to fight another day from the initial image. Never shaming.
 
 Set adventure.art_style to one shared "8-bit / 16-bit pixel-art, {theme} palette" string applied to every image, and adventure.seed to a single integer for the whole adventure. xp 10-100 by effort. All status:"active", image_state:"initial". Echo the user's real wording in each quest.task.
 /no_think"""

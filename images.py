@@ -21,10 +21,16 @@ from diffusers import Flux2KleinPipeline
 from PIL import Image
 
 MODEL_ID = "black-forest-labs/FLUX.2-klein-4B"  # verified: ungated, Apache 2.0
-# klein is distilled for sub-second generation; the model card uses num_inference_steps=4.
+# Quality config — already running at klein's best:
+#   - precision: full bfloat16 weights (the model's NATIVE dtype, NOT quantized). No Q4/Q8
+#     tradeoff like the GGUF LLM has — this is the highest-quality way to run it.
+#   - steps: 4 is the model card's recommended value because klein is DISTILLED; raising it
+#     does not improve a distilled model (and can hurt).
+#   - there is no "context length" for a diffusion model.
+#   - resolution is the only real speed/quality knob; 768 keeps ZeroGPU generation fast.
 STEPS = 4
 GUIDANCE = 4.0
-MAX_SIDE = 768  # cap generated resolution for ZeroGPU speed
+MAX_SIDE = 768  # generated-scene resolution (the one quality/speed knob)
 
 _pipe = None
 

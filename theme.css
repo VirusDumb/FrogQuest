@@ -193,6 +193,14 @@ button.pix-btn:active, .pix-btn button:active { transform: translate(4px, 4px); 
 /* ================= RIGHT: task list ================= */
 .fq-right .panel-title { margin-bottom: 12px; }
 .fq-tasklist { display: flex; flex-direction: column; gap: 10px; }
+.fq-task-row { display: flex !important; gap: 6px !important; align-items: stretch !important;
+  flex-wrap: nowrap !important; }
+.fq-task-row .fq-task-item { flex: 1 1 auto !important; }
+.fq-task-clear, .fq-task-clear button {
+  flex: 0 0 auto !important; width: 40px !important; min-width: 40px !important;
+  padding: 8px !important; color: var(--danger) !important; font-size: 11px !important;
+}
+.fq-task-clear:hover, .fq-task-clear button:hover { background: var(--danger) !important; color: #fff !important; }
 .fq-task-item, .fq-task-item button {
   font-family: "Press Start 2P", monospace !important; font-size: 9px !important;
   text-align: left !important; color: var(--ink) !important; cursor: pointer;

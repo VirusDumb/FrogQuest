@@ -271,6 +271,27 @@ def apply_couldnt(qid, quests, adventure, photo, images, browser):
     return _apply_result(qid, quests, adventure, photo, images, browser, "failure", None)
 
 
+def remove_quest(qid, quests, adventure, images, selected_id, browser):
+    """Drop a finished (done/failed) quest from the log and its cached scenes. If it was the
+    selected quest, repoint selection to the first remaining quest (no regeneration).
+    Returns (quests, images, selected_id, scene_pil, desc_html, stats_html, browser)."""
+    quests = [q for q in (quests or []) if q.get("id") != qid]
+    images = dict(images or {})
+    images.pop(qid, None)
+    if selected_id == qid:
+        selected_id = quests[0]["id"] if quests else None
+
+    quest = _find(quests, selected_id)
+    scene = None
+    if quest:
+        cache = images.get(quest["id"]) or {}
+        data = cache.get(quest.get("image_state", "initial")) or cache.get("initial")
+        if data:
+            scene = _dataurl_to_pil(data)
+    return (quests, images, selected_id, scene, _desc_html(quest, adventure), _stats_html(quests),
+            _merge(browser, quests=quests, images=images, selected_id=selected_id))
+
+
 # ----------------------------- chat (Frog Master, full intent routing) -----------------------------
 
 def _chat_context(quests: list, selected_id) -> str:
@@ -478,13 +499,25 @@ with gr.Blocks(title="FrogQuest") as demo:
                             mark = "✦"
                         else:
                             mark = "•"
-                        btn = gr.Button(f"{mark} {q.get('quest_title', '')}", elem_classes=classes)
-                        btn.click(
-                            (lambda qid: (lambda photo, adv, imgs, qs, br:
-                                          select_quest(qid, photo, adv, imgs, qs, br)))(q["id"]),
-                            inputs=[photo_state, adventure_state, images_state, quests_state, browser],
-                            outputs=[selected_id_state, scene_image, desc_html, images_state, browser],
-                        )
+                        finished = q.get("status") in ("success", "failure")
+                        with gr.Row(elem_classes=["fq-task-row"]):
+                            btn = gr.Button(f"{mark} {q.get('quest_title', '')}", elem_classes=classes)
+                            btn.click(
+                                (lambda qid: (lambda photo, adv, imgs, qs, br:
+                                              select_quest(qid, photo, adv, imgs, qs, br)))(q["id"]),
+                                inputs=[photo_state, adventure_state, images_state, quests_state, browser],
+                                outputs=[selected_id_state, scene_image, desc_html, images_state, browser],
+                            )
+                            # Clear button appears only once a quest is done/failed, to remove it.
+                            if finished:
+                                clr = gr.Button("✕", elem_classes=["pix-btn", "small", "fq-task-clear"])
+                                clr.click(
+                                    (lambda qid: (lambda qs, adv, imgs, sel, br:
+                                                  remove_quest(qid, qs, adv, imgs, sel, br)))(q["id"]),
+                                    inputs=[quests_state, adventure_state, images_state, selected_id_state, browser],
+                                    outputs=[quests_state, images_state, selected_id_state, scene_image,
+                                             desc_html, stats_html, browser],
+                                )
 
     # ---------- BOTTOM: Frog Master chat ----------
     with gr.Row(elem_classes=["fq-chatbar"]):
