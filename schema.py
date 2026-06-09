@@ -63,6 +63,23 @@ RESPONSE_SCHEMA: dict[str, Any] = {
 }
 
 
+# JSON Schema for the Frog Master chat router. The LLM classifies each user message into one
+# intent and (optionally) names a target task and/or a free-text reason. Kept tiny: the chat
+# never sees images — only a short text context (see llm.route_intent).
+INTENT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "intent": {
+            "type": "string",
+            "enum": ["forge", "add_tasks", "mark_done", "mark_couldnt", "unknown"],
+        },
+        "target_task": {"type": "string"},
+        "reason": {"type": "string"},
+    },
+    "required": ["intent"],
+}
+
+
 def _s(value: Any, default: str = "") -> str:
     """Coerce to a stripped string."""
     if value is None:
@@ -83,6 +100,53 @@ def _clamp_int(value: Any, lo: int, hi: int, default: int) -> int:
 def _slugify(text: str, fallback: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
     return slug or fallback
+
+
+def _clean_quest(q: Any, idx: int, seen_ids: set[str], qtype: str) -> dict[str, Any]:
+    """Coerce one raw quest dict into a render-ready quest with a unique non-empty id.
+
+    `seen_ids` is mutated in place; `qtype` is the already-resolved type (so the caller owns
+    the bonus-cap accounting). Runtime state (status/image_state) is always set fresh here and
+    never trusted from the model.
+    """
+    title = _s(q.get("quest_title")) or _s(q.get("task")) or f"Quest {idx + 1}"
+    qid = _s(q.get("id"))
+    if not qid or qid in seen_ids:
+        qid = _slugify(title, f"quest-{idx + 1}")
+        base, n = qid, 2
+        while qid in seen_ids:
+            qid, n = f"{base}-{n}", n + 1
+    seen_ids.add(qid)
+
+    return {
+        "id": qid,
+        "task": _s(q.get("task")) or title,
+        "quest_title": title,
+        "narrative": _s(q.get("narrative")),
+        "type": qtype,
+        "goal_group": _s(q.get("goal_group")) or None,
+        "is_frog": bool(q.get("is_frog")),
+        "initial_image_prompt": _s(q.get("initial_image_prompt")),
+        "success_edit": _s(q.get("success_edit")) or "Show the hero victorious.",
+        "failure_edit": _s(q.get("failure_edit"))
+        or "The hero retreats safely to rest and try again another day.",
+        "xp": _clamp_int(q.get("xp"), 0, 100, 25),
+        "status": "active",
+        "image_state": "initial",
+    }
+
+
+def _resolve_type(q: Any, bonus_count: int) -> tuple[str, int]:
+    """Resolve a quest's type, demoting bonus quests to main once MAX_BONUS is reached.
+    Returns (type, new_bonus_count)."""
+    qtype = q.get("type") if isinstance(q, dict) else None
+    qtype = qtype if qtype in QUEST_TYPES else "main"
+    if qtype == "bonus":
+        if bonus_count >= MAX_BONUS:
+            qtype = "main"  # demote excess bonus quests to main
+        else:
+            bonus_count += 1
+    return qtype, bonus_count
 
 
 def validate_and_clamp(raw: Any, theme: str) -> dict[str, Any]:
@@ -128,41 +192,8 @@ def validate_and_clamp(raw: Any, theme: str) -> dict[str, Any]:
             break
         if not isinstance(q, dict):
             continue
-
-        qtype = q.get("type")
-        qtype = qtype if qtype in QUEST_TYPES else "main"
-        if qtype == "bonus":
-            if bonus_count >= MAX_BONUS:
-                qtype = "main"  # demote excess bonus quests to main
-            else:
-                bonus_count += 1
-
-        title = _s(q.get("quest_title")) or _s(q.get("task")) or f"Quest {idx + 1}"
-        qid = _s(q.get("id"))
-        if not qid or qid in seen_ids:
-            qid = _slugify(title, f"quest-{idx + 1}")
-            base, n = qid, 2
-            while qid in seen_ids:
-                qid, n = f"{base}-{n}", n + 1
-        seen_ids.add(qid)
-
-        cleaned.append({
-            "id": qid,
-            "task": _s(q.get("task")) or title,
-            "quest_title": title,
-            "narrative": _s(q.get("narrative")),
-            "type": qtype,
-            "goal_group": _s(q.get("goal_group")) or None,
-            "is_frog": bool(q.get("is_frog")),
-            "initial_image_prompt": _s(q.get("initial_image_prompt")),
-            "success_edit": _s(q.get("success_edit")) or "Show the hero victorious.",
-            "failure_edit": _s(q.get("failure_edit"))
-            or "The hero retreats safely to rest and try again another day.",
-            "xp": _clamp_int(q.get("xp"), 0, 100, 25),
-            # fresh-generation runtime state (never trusted from the model)
-            "status": "active",
-            "image_state": "initial",
-        })
+        qtype, bonus_count = _resolve_type(q, bonus_count)
+        cleaned.append(_clean_quest(q, idx, seen_ids, qtype))
 
     if not cleaned:
         # Degenerate output: synthesise a single placeholder so the UI still renders.
@@ -187,3 +218,37 @@ def validate_and_clamp(raw: Any, theme: str) -> dict[str, Any]:
     cleaned.insert(0, frog)
 
     return {"adventure": adventure, "quests": cleaned}
+
+
+def merge_quests(existing: list[dict[str, Any]], raw_new: Any, theme: str) -> list[dict[str, Any]]:
+    """Append the LLM's freshly generated quests to an existing log (chat "add_tasks").
+
+    New quests are cleaned through the same id-uniqueness / bonus-cap / MAX_QUESTS rules as
+    validate_and_clamp, but the existing log's structure is preserved: the original frog stays
+    first (new quests are forced is_frog=False) and existing quests are untouched. Returns the
+    combined list (capped at MAX_QUESTS).
+    """
+    existing = list(existing or [])
+    if len(existing) >= MAX_QUESTS:
+        return existing
+
+    raw = raw_new if isinstance(raw_new, dict) else {}
+    quests_in = raw.get("quests")
+    quests_in = quests_in if isinstance(quests_in, list) else []
+
+    seen_ids = {q.get("id") for q in existing if q.get("id")}
+    bonus_count = sum(1 for q in existing if q.get("type") == "bonus")
+    base_idx = len(existing)
+
+    added: list[dict[str, Any]] = []
+    for i, q in enumerate(quests_in):
+        if len(existing) + len(added) >= MAX_QUESTS:
+            break
+        if not isinstance(q, dict):
+            continue
+        qtype, bonus_count = _resolve_type(q, bonus_count)
+        cleaned = _clean_quest(q, base_idx + i, seen_ids, qtype)
+        cleaned["is_frog"] = False  # the original frog keeps its place at the front
+        added.append(cleaned)
+
+    return existing + added

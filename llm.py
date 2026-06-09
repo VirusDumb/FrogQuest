@@ -16,7 +16,7 @@ os.environ.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "1")  # MUST precede huggingf
 
 import spaces  # noqa: E402
 
-from schema import RESPONSE_SCHEMA  # noqa: E402
+from schema import INTENT_SCHEMA, RESPONSE_SCHEMA  # noqa: E402
 
 # Verified on HF (June 2026). unsloth's GGUF of NVIDIA Nemotron-3 Nano 4B (the repo actually
 # exists; the older Llama-3.1-Nemotron-Nano GGUF id 404s). Q8_0 (~4.3GB, near-fp16) over Q4_K_M:
@@ -41,6 +41,19 @@ For EVERY quest write vivid {theme}-themed, 8-bit pixel-art image instructions w
 - failure_edit: a SHORT, FORGIVING edit instruction - the hero retreats to fight another day. Never shaming.
 
 Set adventure.art_style to one shared "8-bit / 16-bit pixel-art, {theme} palette" string applied to every image, and adventure.seed to a single integer for the whole adventure. xp 10-100 by effort. All status:"active", image_state:"initial". Echo the user's real wording in each quest.task.
+/no_think"""
+
+# Frog Master chat router. Classifies one user message into a single intent and OUTPUTS JSON ONLY.
+INTENT_SYSTEM_PROMPT = """You are FrogQuest's "Frog Master" router. Read ONE user message plus a short context describing the current quest log, and classify it into EXACTLY ONE intent. OUTPUT JSON ONLY - no prose.
+
+intent must be one of:
+- "forge": the user is describing their to-do list / plans / goals for the first time (or wants a brand-new quest log). Use this when no quest log exists yet, or they clearly want to start over.
+- "add_tasks": the user wants to ADD one or more new tasks/goals to the EXISTING quest log.
+- "mark_done": the user says they FINISHED/completed a task. Put the task they mean in target_task (match it to one of the listed quest titles or tasks; leave empty to mean the currently selected quest).
+- "mark_couldnt": the user could NOT do a task, or wants to skip/postpone it. Put the task in target_task (empty = currently selected quest) and put their explanation in reason.
+- "unknown": small talk, a question, or anything that doesn't fit the above.
+
+Only "forge" and "add_tasks" describe NEW work; if a log already exists and the user is describing more things to do, prefer "add_tasks". target_task should copy the matching quest's title or task wording when you can identify it.
 /no_think"""
 
 _llm = None
@@ -122,6 +135,33 @@ def generate_quests_raw(todos: str, theme: str) -> dict:
     )
     content = out["choices"][0]["message"]["content"]
     return _extract_json(content)
+
+
+@spaces.GPU(duration=60)
+def route_intent(message: str, context: str) -> dict:
+    """Classify one Frog Master chat message into {intent, target_task?, reason?}.
+
+    `context` is a SHORT text summary of the current log (does a log exist + quest titles/ids/
+    status) - never images (CLAUDE.md rule). Returns the raw classification; the caller decides
+    what to do. Falls back to {"intent": "unknown"} on unparseable output.
+    """
+    llm = _get_llm()
+    user = f"Context:\n{context.strip()}\n\nUser message:\n{message.strip()}"
+    out = llm.create_chat_completion(
+        messages=[
+            {"role": "system", "content": INTENT_SYSTEM_PROMPT},
+            {"role": "user", "content": user},
+        ],
+        response_format={"type": "json_object", "schema": INTENT_SCHEMA},
+        temperature=0.0,
+        max_tokens=256,
+    )
+    parsed = _extract_json(out["choices"][0]["message"]["content"])
+    if not isinstance(parsed, dict) or parsed.get("intent") not in (
+        "forge", "add_tasks", "mark_done", "mark_couldnt", "unknown",
+    ):
+        return {"intent": "unknown"}
+    return parsed
 
 
 def _extract_json(text: str) -> dict:

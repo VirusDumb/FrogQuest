@@ -1,8 +1,8 @@
 ---
 title: FrogQuest
-emoji: ⚡
-colorFrom: purple
-colorTo: indigo
+emoji: 🐸
+colorFrom: green
+colorTo: yellow
 sdk: gradio
 sdk_version: 6.17.3
 python_version: '3.12'

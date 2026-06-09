@@ -79,8 +79,20 @@ def b64_to_pil(data_url_or_b64: str) -> Image.Image:
     return Image.open(io.BytesIO(raw)).convert("RGB")
 
 
-def pil_to_data_url(img: Image.Image) -> str:
+def pil_to_data_url(img: Image.Image, fmt: str = "JPEG", quality: int = 82) -> str:
+    """Encode a PIL image as a data URL. Defaults to JPEG (~80-200KB for a 768px scene) so the
+    quest-image cache fits in localStorage; pass fmt="PNG" for lossless when size doesn't matter.
+    """
+    fmt = (fmt or "JPEG").upper()
+    if fmt in ("JPG", "JPEG"):
+        fmt = "JPEG"
+        img = img.convert("RGB")  # JPEG has no alpha channel
+        save_kwargs = {"quality": quality}
+        mime = "jpeg"
+    else:
+        save_kwargs = {}
+        mime = fmt.lower()
     buf = io.BytesIO()
-    img.save(buf, format="PNG")
+    img.save(buf, format=fmt, **save_kwargs)
     b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-    return f"data:image/png;base64,{b64}"
+    return f"data:image/{mime};base64,{b64}"
