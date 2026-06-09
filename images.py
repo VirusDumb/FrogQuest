@@ -7,13 +7,17 @@ One model, one `image=` parameter does both jobs:
 Shared art_style + a fixed per-adventure seed give every quest a cohesive look. Always EDIT
 the initial image for success/failure states (consistency) - never text-to-image from scratch.
 
-Pipeline loaded at module level; CUDA emulation makes that safe outside @spaces.GPU. The
-actual .to("cuda") + inference happen inside the GPU-decorated functions.
+Loading happens at MODULE LEVEL (startup), incl. `.to("cuda")`. Outside @spaces.GPU, ZeroGPU
+runs a CUDA-emulation mode, so the placement is recorded now and realized on the real GPU when
+it attaches per call. This keeps the ~13GB load OFF the metered GPU clock (the @spaces.GPU call
+only pays for inference) and is the pattern HF recommends — lazy-loading inside the call is
+"significantly less efficient" (and made every generation slow).
 """
 from __future__ import annotations
 
 import base64
 import io
+import os
 
 import spaces
 import torch
