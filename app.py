@@ -9,9 +9,9 @@ Layout (one page, no onboarding gate):
 
 State lives in gr.BrowserState (per-browser localStorage): the resized photo (base64), the
 chosen world/theme, the validated adventure/quests JSON, the selected quest id, and a cache of
-generated scene images (JPEG data-urls). When you log in with an HF account, the SAME full state
-(photo and generated images included) is also saved to your private per-account record in SQLite
-(store.py) so it survives a cleared browser; logged-out use stays browser-only.
+generated scene images (JPEG data-urls). The SAME full state is also written through to a
+per-user JSON file server-side (store.py), keyed by a random "Hero Code" uid that lives in
+BrowserState — pasting the code on a new/wiped browser restores everything. No login.
 
 Images generate LAZILY: selecting a quest with no cached scene generates it on the spot; Done /
 Couldn't EDIT the cached initial scene into a success / failure state (never regenerate).
@@ -23,6 +23,7 @@ import html
 import io
 import os
 import traceback
+import uuid
 
 # Speed up all HF downloads (Nemotron GGUF + FLUX weights). Must precede any huggingface_hub
 # import (diffusers/llama pull it in). hf-transfer is in requirements.txt.
@@ -32,7 +33,7 @@ import gradio as gr
 import spaces
 from PIL import Image
 
-from schema import THEMES, merge_quests, validate_and_clamp
+from schema import MAX_CAMPAIGNS, THEMES, merge_quests, validate_and_clamp, validate_campaign
 import store
 
 
@@ -46,7 +47,7 @@ def _warmup():
 # Defensive import: never let a model-import error hang the whole app.
 MODEL_IMPORT_ERROR = None
 try:
-    from llm import generate_quests_raw, route_intent
+    from llm import generate_campaign_raw, generate_quests_raw, route_intent
     from images import edit_image, initial_image, pil_to_data_url
 except Exception:
     MODEL_IMPORT_ERROR = traceback.format_exc()
@@ -107,8 +108,8 @@ def _trim_images(images: dict, keep_id) -> dict:
 # ----------------------------- state plumbing -----------------------------
 
 def _default_state() -> dict:
-    return {"photo": None, "theme": "fantasy", "adventure": None,
-            "quests": [], "selected_id": None, "images": {}}
+    return {"uid": None, "photo": None, "theme": "fantasy", "adventure": None,
+            "quests": [], "campaigns": [], "selected_id": None, "images": {}}
 
 
 def _merge(browser: dict | None, **changes) -> dict:
@@ -126,6 +127,18 @@ def _art_style(theme: str) -> str:
     return f"8-bit / 16-bit retro pixel art, {theme} palette, NES RPG style"
 
 
+def _world_for(quest: dict | None, adventure: dict | None, campaigns: list | None) -> dict | None:
+    """The art world (title/art_style/seed) a quest renders in: its campaign's own cohesive world
+    if it belongs to one, else the day adventure's. None when neither exists yet."""
+    cid = (quest or {}).get("campaign_id")
+    if cid:
+        c = next((c for c in (campaigns or []) if c.get("id") == cid), None)
+        if c:
+            return {"title": c.get("title", ""), "art_style": c.get("art_style", _art_style("fantasy")),
+                    "seed": c.get("seed", 0)}
+    return adventure
+
+
 # ----------------------------- HTML builders -----------------------------
 
 def _esc(s) -> str:
@@ -138,6 +151,8 @@ def _badges_html(q: dict) -> str:
         badges.append('<span class="badge frog-badge">🐸 THE FROG</span>')
     if q.get("type") == "bonus":
         badges.append('<span class="badge bonus-badge">✦ BONUS · OPTIONAL</span>')
+    if q.get("campaign_id"):
+        badges.append('<span class="badge group-badge">⚑ CAMPAIGN</span>')
     if q.get("goal_group"):
         badges.append(f'<span class="badge group-badge">⛓ {_esc(q["goal_group"])}</span>')
     return f'<div class="quest-badges">{"".join(badges)}</div>' if badges else ""
@@ -186,14 +201,16 @@ def _stats_html(quests: list) -> str:
 
 # ----------------------------- core actions (reused by clicks + chat) -----------------------------
 
-def select_quest(qid, photo, adventure, images, quests, browser):
+def select_quest(qid, photo, adventure, images, quests, campaigns, browser):
     """Select a quest: show its cached scene, or lazily generate the initial scene on first view.
-    Returns (selected_id, scene_pil_or_None, desc_html, images, browser)."""
+    Campaign quests render in their campaign's world. Returns (selected_id, scene_pil_or_None,
+    desc_html, images, browser)."""
     images = dict(images or {})
     quest = _find(quests, qid)
     if quest is None:
         return qid, None, _desc_html(None, adventure), images, _merge(browser, selected_id=qid)
 
+    world = _world_for(quest, adventure, campaigns)
     cache = dict(images.get(qid) or {})
     want = quest.get("image_state", "initial")
     data = cache.get(want) or cache.get("initial")
@@ -204,21 +221,21 @@ def select_quest(qid, photo, adventure, images, quests, browser):
     else:
         if MODEL_IMPORT_ERROR:
             raise gr.Error(_import_error_message())
-        if not adventure:
+        if not world:
             raise gr.Error("Forge a quest log first — tell the Frog Master your plans.")
         if not photo:
             hint = "Upload your photo (left) to draw this scene."
         else:
-            pil = initial_image(_dataurl_to_pil(photo), adventure["art_style"],
-                                quest.get("initial_image_prompt", ""), int(adventure["seed"]))
+            pil = initial_image(_dataurl_to_pil(photo), world["art_style"],
+                                quest.get("initial_image_prompt", ""), int(world["seed"]))
             cache["initial"] = pil_to_data_url(pil)
             images[qid] = cache
             images = _trim_images(images, qid)
             scene = pil
-    return qid, scene, _desc_html(quest, adventure, hint), images, _merge(browser, selected_id=qid, images=images)
+    return qid, scene, _desc_html(quest, world or adventure, hint), images, _merge(browser, selected_id=qid, images=images)
 
 
-def _apply_result(qid, quests, adventure, photo, images, browser, kind, reason):
+def _apply_result(qid, quests, adventure, photo, images, campaigns, browser, kind, reason):
     """Mark a quest success/failure: EDIT its initial scene into the after-state and update text.
     Returns (quests, images, scene_pil, desc_html, stats_html, browser)."""
     if MODEL_IMPORT_ERROR:
@@ -227,7 +244,8 @@ def _apply_result(qid, quests, adventure, photo, images, browser, kind, reason):
     quest = _find(quests, qid)
     if quest is None:
         raise gr.Error("Select a quest first.")
-    if not adventure:
+    world = _world_for(quest, adventure, campaigns)
+    if not world:
         raise gr.Error("Forge a quest log first.")
 
     images = dict(images or {})
@@ -237,12 +255,12 @@ def _apply_result(qid, quests, adventure, photo, images, browser, kind, reason):
     else:
         if not photo:
             raise gr.Error("Upload your photo (left) and view the scene first.")
-        init_pil = initial_image(_dataurl_to_pil(photo), adventure["art_style"],
-                                 quest.get("initial_image_prompt", ""), int(adventure["seed"]))
+        init_pil = initial_image(_dataurl_to_pil(photo), world["art_style"],
+                                 quest.get("initial_image_prompt", ""), int(world["seed"]))
         cache["initial"] = pil_to_data_url(init_pil)
 
     instruction = reason or (quest["success_edit"] if kind == "success" else quest["failure_edit"])
-    edited = edit_image(init_pil, instruction, adventure["art_style"], int(adventure["seed"]))
+    edited = edit_image(init_pil, instruction, world["art_style"], int(world["seed"]))
     cache[kind] = pil_to_data_url(edited)
     images[qid] = cache
     images = _trim_images(images, qid)
@@ -257,20 +275,20 @@ def _apply_result(qid, quests, adventure, photo, images, browser, kind, reason):
             msg = f"{reason.strip()}  ·  {msg}"
         quest["result_msg"] = msg
 
-    desc = _desc_html(quest, adventure)
+    desc = _desc_html(quest, world)
     return quests, images, edited, desc, _stats_html(quests), _merge(browser, quests=quests, images=images)
 
 
-def apply_done(qid, quests, adventure, photo, images, browser):
+def apply_done(qid, quests, adventure, photo, images, campaigns, browser):
     if qid is None:
         raise gr.Error("Select a quest first.")
-    return _apply_result(qid, quests, adventure, photo, images, browser, "success", None)
+    return _apply_result(qid, quests, adventure, photo, images, campaigns, browser, "success", None)
 
 
-def apply_couldnt(qid, quests, adventure, photo, images, browser):
+def apply_couldnt(qid, quests, adventure, photo, images, campaigns, browser):
     if qid is None:
         raise gr.Error("Select a quest first.")
-    return _apply_result(qid, quests, adventure, photo, images, browser, "failure", None)
+    return _apply_result(qid, quests, adventure, photo, images, campaigns, browser, "failure", None)
 
 
 def remove_quest(qid, quests, adventure, images, selected_id, browser):
@@ -320,20 +338,30 @@ def _resolve_target(quests: list, target: str, selected_id):
     return selected_id
 
 
-def _do_forge(message, theme, photo, browser):
+def _do_forge(message, theme, photo, quests_old, images_old, campaigns, browser):
+    """Forge a fresh DAY log. Campaign quests (and their cached scenes) survive the re-forge —
+    only standalone day quests are replaced."""
     raw = generate_quests_raw(message, theme)
     adv = validate_and_clamp(raw, theme)
-    quests, adventure = adv["quests"], adv["adventure"]
-    frog_id = quests[0]["id"]
-    _sel, scene, desc, images, _b = select_quest(frog_id, photo, adventure, {}, quests, browser)
+    day_quests, adventure = adv["quests"], adv["adventure"]
+    keep = [q for q in (quests_old or []) if q.get("campaign_id")]
+    keep_ids = {q["id"] for q in keep}
+    for q in day_quests:  # avoid id collisions with the kept campaign quests
+        while q["id"] in keep_ids:
+            q["id"] += "-d"
+    quests = day_quests + keep
+    images = {k: v for k, v in (images_old or {}).items() if k in keep_ids}
+    frog_id = day_quests[0]["id"]
+    _sel, scene, desc, images2, _b = select_quest(frog_id, photo, adventure, images, quests,
+                                                  campaigns, browser)
     browser2 = _merge(browser, theme=theme, adventure=adventure, quests=quests,
-                      selected_id=frog_id, images=images)
-    return quests, adventure, frog_id, images, scene, desc, _stats_html(quests), browser2
+                      selected_id=frog_id, images=images2)
+    return quests, adventure, frog_id, images2, scene, desc, _stats_html(quests), browser2
 
 
 # chat_send outputs (order): chat_input, quests_state, adventure_state, selected_id_state,
 #                            images_state, scene_image, desc_html, stats_html, browser
-def chat_send(message, quests, adventure, theme, photo, selected_id, images, browser):
+def chat_send(message, quests, adventure, theme, photo, selected_id, images, campaigns, browser):
     message = (message or "").strip()
     nochange = (gr.update(),) * 8  # everything except the cleared input
     if not message:
@@ -351,7 +379,8 @@ def chat_send(message, quests, adventure, theme, photo, selected_id, images, bro
         kind = intent.get("intent", "unknown")
 
     if kind == "forge":
-        q, a, fid, im, sc, de, st, b2 = _do_forge(message, theme, photo, browser)
+        q, a, fid, im, sc, de, st, b2 = _do_forge(message, theme, photo, quests, images,
+                                                  campaigns, browser)
         return ("", q, a, fid, im, sc, de, st, b2)
 
     if kind == "add_tasks":
@@ -368,8 +397,8 @@ def chat_send(message, quests, adventure, theme, photo, selected_id, images, bro
             return ("",) + nochange
         result_kind = "success" if kind == "mark_done" else "failure"
         reason = intent.get("reason") or (message if kind == "mark_couldnt" else None)
-        q2, im2, sc, de, st, b2 = _apply_result(qid, quests, adventure, photo, images, browser,
-                                                 result_kind, reason)
+        q2, im2, sc, de, st, b2 = _apply_result(qid, quests, adventure, photo, images, campaigns,
+                                                browser, result_kind, reason)
         return ("", q2, gr.update(), qid, im2, sc, de, st, b2)
 
     gr.Info("Frog Master: tell me your plans to forge quests, what you finished, or what you couldn't do.")
@@ -383,6 +412,48 @@ def upload_photo(pil, browser):
         return gr.update(), gr.update()
     b64 = _resize_dataurl(pil)
     return b64, _merge(browser, photo=b64)
+
+
+# forge_campaign outputs (order): campaign_goal_box, quests_state, campaigns_state, stats_html, browser
+def forge_campaign(goal, do_research, theme, quests, campaigns, browser):
+    """One long-term goal -> a campaign + its ordered quest chain, appended to the log. With
+    do_research, ddgs+BS4 snippets ground the plan (research.py; degrades gracefully without it)."""
+    goal = (goal or "").strip()
+    nochange = (gr.update(),) * 4
+    if not goal:
+        gr.Info("Name your long-term goal first.")
+        return (gr.update(),) + nochange
+    if MODEL_IMPORT_ERROR:
+        raise gr.Error(_import_error_message())
+    campaigns = list(campaigns or [])
+    if len(campaigns) >= MAX_CAMPAIGNS:
+        raise gr.Error(f"You already have {MAX_CAMPAIGNS} campaigns — conquer or clear one first.")
+    theme = theme if theme in THEMES else "fantasy"
+
+    snippets, sources = "", []
+    if do_research:
+        try:
+            from research import research_goal  # lazy: optional until Phase 3 ships
+            gr.Info("Scouting the web for your goal…")
+            r = research_goal(goal)
+            snippets = "\n".join(f"- {s}" for s in r.get("snippets") or [])
+            sources = list(r.get("sources") or [])
+        except Exception:
+            gr.Info("Web research unavailable — forging from the model's own knowledge.")
+
+    raw = generate_campaign_raw(goal, theme, snippets)
+    result = validate_campaign(
+        raw, theme, goal,
+        existing_quest_ids={q.get("id") for q in (quests or [])},
+        existing_campaign_ids={c.get("id") for c in campaigns},
+    )
+    camp = result["campaign"]
+    camp["sources"] = sources
+    campaigns2 = campaigns + [camp]
+    quests2 = list(quests or []) + result["quests"]
+    gr.Info(f"Campaign forged: {camp['title']} — {len(result['quests'])} quests.")
+    return ("", quests2, campaigns2, _stats_html(quests2),
+            _merge(browser, quests=quests2, campaigns=campaigns2))
 
 
 def change_theme(theme, adventure, images, browser):
@@ -399,9 +470,10 @@ def change_theme(theme, adventure, images, browser):
     return gr.update(), gr.update(), gr.update(), gr.update(), _merge(browser, theme=theme)
 
 
-def reset_all():
+def reset_all(uid):
     d = _default_state()
-    return (d, None, None, [], None, None, {}, None,
+    d["uid"] = uid  # reset clears the data, not the identity — the Hero Code stays
+    return (d, None, None, [], [], None, None, {}, None,
             _desc_html(None, None), _stats_html([]), "fantasy")
 
 
@@ -411,20 +483,42 @@ def persist(uid, browser):
     store.save(uid, browser)
 
 
-def boot(browser, request: gr.Request):
-    """Restore on page load. If logged in (HF OAuth) the durable SQLite record is the source of
-    truth and is mirrored back into BrowserState; otherwise BrowserState is used, and migrated into
-    SQLite on first login. Shows cached scenes only (never generates) so reloads are instant."""
-    uid = getattr(request, "username", None) if request is not None else None
+def _hero_code_html(uid) -> str:
+    return (f'<p class="hint">Your Hero Code: <b>{_esc(uid)}</b><br>Write it down — paste it on '
+            'any device (or after a cleared browser) to summon this hero back.</p>')
+
+
+def boot(browser):
+    """Restore on page load. The uid ("Hero Code") lives in the browser dict; the server-side JSON
+    record for that uid is the source of truth and is mirrored back into BrowserState. A fresh
+    browser gets a new uid. Shows cached scenes only (never generates) so reloads are instant."""
+    b = dict(browser or _default_state())
+    uid = b.get("uid") or uuid.uuid4().hex[:12]
     saved = store.load(uid)
     if saved:
         b = saved
-    else:
-        b = browser or _default_state()
-        if uid:
-            store.save(uid, b)  # first login on this account: adopt the browser's current state
+    b["uid"] = uid
+    if not saved:
+        store.save(uid, b)  # first visit under this uid: adopt the browser's current state
+    return _rehydrate(uid, b)
+
+
+def restore_hero(code, browser):
+    """Adopt a pasted Hero Code: load that uid's server record and take over this browser's
+    identity/state with it. The browser output persists the new uid to localStorage."""
+    code = (code or "").strip()
+    saved = store.load(code)
+    if not saved:
+        raise gr.Error("No hero found for that code. Check it and try again.")
+    saved["uid"] = code
+    return _rehydrate(code, saved)
+
+
+def _rehydrate(uid, b):
+    """Build the full page state tuple (shared by boot and restore_hero)."""
     photo = b.get("photo")
     quests = b.get("quests") or []
+    campaigns = b.get("campaigns") or []
     adventure = b.get("adventure")
     images = b.get("images") or {}
     theme = b.get("theme") or "fantasy"
@@ -438,8 +532,9 @@ def boot(browser, request: gr.Request):
         if data:
             scene = _dataurl_to_pil(data)
     photo_pil = _dataurl_to_pil(photo) if photo else None
-    return (uid, b, photo_pil, photo, quests, adventure, selected, images,
-            scene, _desc_html(quest, adventure), _stats_html(quests), theme)
+    world = _world_for(quest, adventure, campaigns) or adventure
+    return (uid, _hero_code_html(uid), b, photo_pil, photo, quests, campaigns, adventure, selected,
+            images, scene, _desc_html(quest, world), _stats_html(quests), theme)
 
 
 # ----------------------------- UI -----------------------------
@@ -455,11 +550,11 @@ with gr.Blocks(title="FrogQuest") as demo:
     adventure_state = gr.State(None)      # title / art_style / seed / theme
     selected_id_state = gr.State(None)    # currently selected quest id
     images_state = gr.State({})           # {quest_id: {initial/success/failure: jpeg data-url}}
-    uid_state = gr.State(None)            # HF login id (None = anonymous); set by boot from gr.Request
+    campaigns_state = gr.State([])        # long-term goals; each owns a chain of campaign quests
+    campaign_filter_state = gr.State(None)  # campaign id to filter the quest log by (None = all)
+    uid_state = gr.State(None)            # the "Hero Code" uid; generated by boot, lives in BrowserState
 
-    with gr.Row(elem_classes=["fq-topbar"]):
-        gr.HTML('<h1 class="fq-logo">FROG<b>QUEST</b></h1>')
-        login_btn = gr.LoginButton(elem_classes=["fq-login"])
+    gr.HTML('<div class="fq-topbar"><h1 class="fq-logo">FROG<b>QUEST</b></h1></div>')
 
     with gr.Row(elem_classes=["fq-app-grid"]):
         # ---------- LEFT: hero ----------
@@ -470,8 +565,7 @@ with gr.Blocks(title="FrogQuest") as demo:
                 elem_classes=["fq-photo"],
             )
             gr.HTML('<p class="hint">Click to upload / change your photo. Sent to the GPU only to '
-                    'draw your scenes. Stored in your browser, and in your private account record '
-                    'when you log in.</p>')
+                    'draw your scenes. Saved in your browser and under your Hero Code.</p>')
             stats_html = gr.HTML(_stats_html([]))
             gr.HTML('<h3 class="panel-subtitle">WORLD</h3>')
             theme_radio = gr.Radio(
@@ -479,6 +573,11 @@ with gr.Blocks(title="FrogQuest") as demo:
                 elem_classes=["fq-theme"],
             )
             reset_btn = gr.Button("⟲ RESET", elem_classes=["pix-btn", "small"])
+            with gr.Accordion("⚿ HERO CODE", open=False, elem_classes=["fq-herocode"]):
+                herocode_html = gr.HTML("")  # filled by boot
+                restore_box = gr.Textbox(show_label=False, lines=1, elem_classes=["compose"],
+                                         placeholder="paste a Hero Code...")
+                restore_btn = gr.Button("SUMMON HERO", elem_classes=["pix-btn", "small"])
 
         # ---------- CENTER: selected scene + actions ----------
         with gr.Column(elem_classes=["fq-center"]):
@@ -493,56 +592,102 @@ with gr.Blocks(title="FrogQuest") as demo:
                     done_btn = gr.Button("✓ DONE", elem_classes=["pix-btn", "btn-done"])
                     couldnt_btn = gr.Button("✗ COULDN'T", elem_classes=["pix-btn", "btn-couldnt"])
 
-        # ---------- RIGHT: quest log ----------
+        # ---------- RIGHT: campaigns + quest log ----------
         with gr.Column(elem_classes=["fq-right"]):
+            gr.HTML('<h2 class="panel-title">CAMPAIGNS</h2>')
+
+            @gr.render(inputs=[campaigns_state, quests_state, campaign_filter_state])
+            def render_campaigns(campaigns, quests, cfilter):
+                if not campaigns:
+                    gr.HTML('<p class="hint">No campaigns yet — forge a long-term goal below.</p>')
+                    return
+                with gr.Column(elem_classes=["fq-tasklist"]):
+                    for c in campaigns:
+                        cid = c.get("id")
+                        cq = [q for q in (quests or []) if q.get("campaign_id") == cid]
+                        done = sum(1 for q in cq if q.get("status") == "success")
+                        classes = ["fq-task-item"] + (["selected"] if cfilter == cid else [])
+                        cb = gr.Button(f"⚑ {c.get('title', '')} — {done}/{len(cq)}",
+                                       elem_classes=classes)
+                        # Click filters the quest log to this campaign; click again to clear.
+                        cb.click((lambda _cid: (lambda cur: None if cur == _cid else _cid))(cid),
+                                 inputs=[campaign_filter_state], outputs=[campaign_filter_state])
+                        if cfilter == cid and c.get("sources"):
+                            links = " · ".join(
+                                f'<a href="{_esc(u)}" target="_blank" rel="noopener">[{i + 1}]</a>'
+                                for i, u in enumerate(c["sources"][:6]))
+                            gr.HTML(f'<p class="hint">researched: {links}</p>')
+
+            with gr.Accordion("⚒ NEW CAMPAIGN", open=False):
+                campaign_goal_box = gr.Textbox(
+                    show_label=False, lines=2, elem_classes=["compose"],
+                    placeholder='A long-term goal, e.g. "score 95th percentile on the GRE"...',
+                )
+                research_check = gr.Checkbox(label="research the web first", value=False)
+                campaign_btn = gr.Button("FORGE CAMPAIGN", elem_classes=["pix-btn", "primary"])
+
             gr.HTML('<h2 class="panel-title">QUEST LOG</h2>')
 
-            @gr.render(inputs=[quests_state, selected_id_state])
-            def render_tasklist(quests, selected):
+            @gr.render(inputs=[quests_state, selected_id_state, campaigns_state, campaign_filter_state])
+            def render_tasklist(quests, selected, campaigns, cfilter):
+                quests = quests or []
+                if cfilter:
+                    quests = [q for q in quests if q.get("campaign_id") == cfilter]
                 if not quests:
                     gr.HTML('<p class="hint">No quests yet.<br>Forge them with the Frog '
                             'Master chat below.</p>')
                     return
+                # Standalone day quests first, then each campaign's chain under its banner.
+                titles = {c.get("id"): c.get("title", "") for c in (campaigns or [])}
+                groups = [(None, [q for q in quests if not q.get("campaign_id")])]
+                groups += [(c.get("id"), [q for q in quests if q.get("campaign_id") == c.get("id")])
+                           for c in (campaigns or [])]
                 with gr.Column(elem_classes=["fq-tasklist"]):
-                    for q in quests:
-                        classes = ["fq-task-item"]
-                        if q.get("id") == selected:
-                            classes.append("selected")
-                        if q.get("is_frog"):
-                            classes.append("is-frog")
-                        if q.get("status") == "success":
-                            classes.append("done")
-                        elif q.get("status") == "failure":
-                            classes.append("failed")
-                        if q.get("status") == "success":
-                            mark = "✓"
-                        elif q.get("status") == "failure":
-                            mark = "✗"
-                        elif q.get("is_frog"):
-                            mark = "🐸"
-                        elif q.get("type") == "bonus":
-                            mark = "✦"
-                        else:
-                            mark = "•"
-                        finished = q.get("status") in ("success", "failure")
-                        with gr.Row(elem_classes=["fq-task-row"]):
-                            btn = gr.Button(f"{mark} {q.get('quest_title', '')}", elem_classes=classes)
-                            btn.click(
-                                (lambda qid: (lambda photo, adv, imgs, qs, br:
-                                              select_quest(qid, photo, adv, imgs, qs, br)))(q["id"]),
-                                inputs=[photo_state, adventure_state, images_state, quests_state, browser],
-                                outputs=[selected_id_state, scene_image, desc_html, images_state, browser],
-                            ).then(persist, [uid_state, browser])
-                            # Clear button appears only once a quest is done/failed, to remove it.
-                            if finished:
-                                clr = gr.Button("✕", elem_classes=["pix-btn", "small", "fq-task-clear"])
-                                clr.click(
-                                    (lambda qid: (lambda qs, adv, imgs, sel, br:
-                                                  remove_quest(qid, qs, adv, imgs, sel, br)))(q["id"]),
-                                    inputs=[quests_state, adventure_state, images_state, selected_id_state, browser],
-                                    outputs=[quests_state, images_state, selected_id_state, scene_image,
-                                             desc_html, stats_html, browser],
+                    for gid, gquests in groups:
+                        if not gquests:
+                            continue
+                        if gid:
+                            gr.HTML(f'<p class="hint">⚑ {_esc(titles.get(gid, ""))}</p>')
+                        for q in gquests:
+                            classes = ["fq-task-item"]
+                            if q.get("id") == selected:
+                                classes.append("selected")
+                            if q.get("is_frog"):
+                                classes.append("is-frog")
+                            if q.get("status") == "success":
+                                classes.append("done")
+                            elif q.get("status") == "failure":
+                                classes.append("failed")
+                            if q.get("status") == "success":
+                                mark = "✓"
+                            elif q.get("status") == "failure":
+                                mark = "✗"
+                            elif q.get("is_frog"):
+                                mark = "🐸"
+                            elif q.get("type") == "bonus":
+                                mark = "✦"
+                            else:
+                                mark = "•"
+                            finished = q.get("status") in ("success", "failure")
+                            with gr.Row(elem_classes=["fq-task-row"]):
+                                btn = gr.Button(f"{mark} {q.get('quest_title', '')}", elem_classes=classes)
+                                btn.click(
+                                    (lambda qid: (lambda photo, adv, imgs, qs, cs, br:
+                                                  select_quest(qid, photo, adv, imgs, qs, cs, br)))(q["id"]),
+                                    inputs=[photo_state, adventure_state, images_state, quests_state,
+                                            campaigns_state, browser],
+                                    outputs=[selected_id_state, scene_image, desc_html, images_state, browser],
                                 ).then(persist, [uid_state, browser])
+                                # Clear button appears only once a quest is done/failed, to remove it.
+                                if finished:
+                                    clr = gr.Button("✕", elem_classes=["pix-btn", "small", "fq-task-clear"])
+                                    clr.click(
+                                        (lambda qid: (lambda qs, adv, imgs, sel, br:
+                                                      remove_quest(qid, qs, adv, imgs, sel, br)))(q["id"]),
+                                        inputs=[quests_state, adventure_state, images_state, selected_id_state, browser],
+                                        outputs=[quests_state, images_state, selected_id_state, scene_image,
+                                                 desc_html, stats_html, browser],
+                                    ).then(persist, [uid_state, browser])
 
     # ---------- BOTTOM: Frog Master chat ----------
     with gr.Row(elem_classes=["fq-chatbar"]):
@@ -562,31 +707,39 @@ with gr.Blocks(title="FrogQuest") as demo:
         [adventure_state, images_state, scene_image, desc_html, browser],
     ).then(persist, [uid_state, browser])
     reset_btn.click(
-        reset_all, None,
-        [browser, photo_image, photo_state, quests_state, adventure_state, selected_id_state,
-         images_state, scene_image, desc_html, stats_html, theme_radio],
+        reset_all, [uid_state],
+        [browser, photo_image, photo_state, quests_state, campaigns_state, adventure_state,
+         selected_id_state, images_state, scene_image, desc_html, stats_html, theme_radio],
     ).then(persist, [uid_state, browser])
     done_btn.click(
-        apply_done, [selected_id_state, quests_state, adventure_state, photo_state, images_state, browser],
+        apply_done, [selected_id_state, quests_state, adventure_state, photo_state, images_state,
+                     campaigns_state, browser],
         [quests_state, images_state, scene_image, desc_html, stats_html, browser],
     ).then(persist, [uid_state, browser])
     couldnt_btn.click(
-        apply_couldnt, [selected_id_state, quests_state, adventure_state, photo_state, images_state, browser],
+        apply_couldnt, [selected_id_state, quests_state, adventure_state, photo_state, images_state,
+                        campaigns_state, browser],
         [quests_state, images_state, scene_image, desc_html, stats_html, browser],
     ).then(persist, [uid_state, browser])
 
+    campaign_btn.click(
+        forge_campaign, [campaign_goal_box, research_check, theme_radio, quests_state,
+                         campaigns_state, browser],
+        [campaign_goal_box, quests_state, campaigns_state, stats_html, browser],
+    ).then(persist, [uid_state, browser])
+
     _chat_inputs = [chat_input, quests_state, adventure_state, theme_radio, photo_state,
-                    selected_id_state, images_state, browser]
+                    selected_id_state, images_state, campaigns_state, browser]
     _chat_outputs = [chat_input, quests_state, adventure_state, selected_id_state, images_state,
                      scene_image, desc_html, stats_html, browser]
     send_btn.click(chat_send, _chat_inputs, _chat_outputs).then(persist, [uid_state, browser])
     chat_input.submit(chat_send, _chat_inputs, _chat_outputs).then(persist, [uid_state, browser])
 
-    demo.load(
-        boot, [browser],
-        [uid_state, browser, photo_image, photo_state, quests_state, adventure_state,
-         selected_id_state, images_state, scene_image, desc_html, stats_html, theme_radio],
-    )
+    _hydrate_outputs = [uid_state, herocode_html, browser, photo_image, photo_state, quests_state,
+                        campaigns_state, adventure_state, selected_id_state, images_state,
+                        scene_image, desc_html, stats_html, theme_radio]
+    demo.load(boot, [browser], _hydrate_outputs)
+    restore_btn.click(restore_hero, [restore_box, browser], _hydrate_outputs)
 
 
 if __name__ == "__main__":

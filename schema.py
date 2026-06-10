@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import random
 import re
+from datetime import datetime, timezone
 from typing import Any
 
 THEMES = ("cyberpunk", "fantasy", "space")
@@ -17,10 +18,34 @@ IMAGE_STATES = ("initial", "success", "failure")
 
 MAX_QUESTS = 12
 MAX_BONUS = 3
+MAX_CAMPAIGNS = 5         # concurrent long-term goals
+MAX_CAMPAIGN_QUESTS = 8   # steps per campaign chain
 
-# JSON Schema passed to llama-cpp-python via response_format to constrain generation.
-# Kept deliberately permissive (the strict guarantees are enforced by validate_and_clamp,
-# not the grammar) because GBNF-from-schema chokes on overly nested constraints.
+# JSON Schemas passed to llama-cpp-python via response_format to constrain generation.
+# Kept deliberately permissive (the strict guarantees are enforced by validate_and_clamp /
+# validate_campaign, not the grammar) because GBNF-from-schema chokes on overly nested constraints.
+_QUEST_ITEM_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "id": {"type": "string"},
+        "task": {"type": "string"},
+        "quest_title": {"type": "string"},
+        "narrative": {"type": "string"},
+        "type": {"type": "string", "enum": list(QUEST_TYPES)},
+        "goal_group": {"type": "string"},
+        "is_frog": {"type": "boolean"},
+        "initial_image_prompt": {"type": "string"},
+        "success_edit": {"type": "string"},
+        "failure_edit": {"type": "string"},
+        "xp": {"type": "integer"},
+    },
+    "required": [
+        "task", "quest_title", "narrative", "type",
+        "is_frog", "initial_image_prompt", "success_edit",
+        "failure_edit", "xp",
+    ],
+}
+
 RESPONSE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -34,32 +59,27 @@ RESPONSE_SCHEMA: dict[str, Any] = {
             },
             "required": ["title", "theme", "art_style", "seed"],
         },
-        "quests": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "id": {"type": "string"},
-                    "task": {"type": "string"},
-                    "quest_title": {"type": "string"},
-                    "narrative": {"type": "string"},
-                    "type": {"type": "string", "enum": list(QUEST_TYPES)},
-                    "goal_group": {"type": "string"},
-                    "is_frog": {"type": "boolean"},
-                    "initial_image_prompt": {"type": "string"},
-                    "success_edit": {"type": "string"},
-                    "failure_edit": {"type": "string"},
-                    "xp": {"type": "integer"},
-                },
-                "required": [
-                    "task", "quest_title", "narrative", "type",
-                    "is_frog", "initial_image_prompt", "success_edit",
-                    "failure_edit", "xp",
-                ],
-            },
-        },
+        "quests": {"type": "array", "items": _QUEST_ITEM_SCHEMA},
     },
     "required": ["adventure", "quests"],
+}
+
+# Campaign forging: one long-term goal -> a themed campaign + an ORDERED chain of concrete steps.
+CAMPAIGN_RESPONSE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "campaign": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string"},
+                "art_style": {"type": "string"},
+                "seed": {"type": "integer"},
+            },
+            "required": ["title", "art_style", "seed"],
+        },
+        "quests": {"type": "array", "items": _QUEST_ITEM_SCHEMA},
+    },
+    "required": ["campaign", "quests"],
 }
 
 
@@ -133,6 +153,7 @@ def _clean_quest(q: Any, idx: int, seen_ids: set[str], qtype: str) -> dict[str, 
         "xp": _clamp_int(q.get("xp"), 0, 100, 25),
         "status": "active",
         "image_state": "initial",
+        "campaign_id": None,  # set by validate_campaign for campaign chains; None = standalone
     }
 
 
@@ -218,6 +239,84 @@ def validate_and_clamp(raw: Any, theme: str) -> dict[str, Any]:
     cleaned.insert(0, frog)
 
     return {"adventure": adventure, "quests": cleaned}
+
+
+def validate_campaign(
+    raw: Any,
+    theme: str,
+    goal: str,
+    existing_quest_ids: set[str] | None = None,
+    existing_campaign_ids: set[str] | None = None,
+) -> dict[str, Any]:
+    """Turn the LLM's campaign JSON into a safe campaign entity + its ordered quest chain.
+
+    Guarantees on return:
+      - campaign has a unique id ("camp-..."), title, verbatim goal, status "active",
+        theme/art_style/seed (its own cohesive world), empty sources, created_at
+      - 1..MAX_CAMPAIGN_QUESTS quests, each fully cleaned (`_clean_quest` rules), tagged with the
+        campaign id, forced type "main" and is_frog False (the day log owns the frog), and with
+        ids unique against `existing_quest_ids`
+    """
+    theme = theme if theme in THEMES else THEMES[0]
+    raw = raw if isinstance(raw, dict) else {}
+    camp_in = raw.get("campaign") if isinstance(raw.get("campaign"), dict) else {}
+
+    goal_s = _s(goal)
+    title = _s(camp_in.get("title")) or (goal_s[:48] if goal_s else "New Campaign")
+    existing_c = set(existing_campaign_ids or ())
+    cid = "camp-" + _slugify(title, "campaign")
+    base, n = cid, 2
+    while cid in existing_c:
+        cid, n = f"{base}-{n}", n + 1
+
+    try:
+        seed = int(camp_in.get("seed"))
+    except (TypeError, ValueError):
+        seed = random.randint(0, 2**31 - 1)
+    art_style = (_s(camp_in.get("art_style"))
+                 or f"8-bit / 16-bit retro pixel art, {theme} palette, NES RPG style")
+
+    quests_in = raw.get("quests")
+    quests_in = quests_in if isinstance(quests_in, list) else []
+    seen_ids = set(existing_quest_ids or ())
+    cleaned: list[dict[str, Any]] = []
+    for idx, q in enumerate(quests_in):
+        if len(cleaned) >= MAX_CAMPAIGN_QUESTS:
+            break
+        if not isinstance(q, dict):
+            continue
+        cq = _clean_quest(q, idx, seen_ids, "main")
+        cq["is_frog"] = False
+        cq["campaign_id"] = cid
+        cleaned.append(cq)
+
+    if not cleaned:
+        # Degenerate output: one placeholder step so the campaign still renders.
+        qid = f"{cid}-step-1"
+        while qid in seen_ids:
+            qid += "x"
+        cleaned.append({
+            "id": qid, "task": f"Plan the first step toward: {goal_s or title}",
+            "quest_title": "Chart the First Step", "narrative":
+            "Every campaign begins with a single decision: what to do first.", "type": "main",
+            "goal_group": None, "is_frog": False, "initial_image_prompt": "",
+            "success_edit": "Show the hero victorious.",
+            "failure_edit": "The hero retreats to try again another day.", "xp": 15,
+            "status": "active", "image_state": "initial", "campaign_id": cid,
+        })
+
+    campaign = {
+        "id": cid,
+        "title": title,
+        "goal": goal_s,
+        "status": "active",
+        "theme": theme,
+        "art_style": art_style,
+        "seed": seed,
+        "sources": [],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    return {"campaign": campaign, "quests": cleaned}
 
 
 def merge_quests(existing: list[dict[str, Any]], raw_new: Any, theme: str) -> list[dict[str, Any]]:

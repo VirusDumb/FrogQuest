@@ -55,6 +55,21 @@ For EVERY quest write vivid {theme}-themed, 8-bit pixel-art image instructions w
 Set adventure.art_style to one shared "8-bit / 16-bit pixel-art, {theme} palette" string applied to every image, and adventure.seed to a single integer for the whole adventure. xp 10-100 by effort. All status:"active", image_state:"initial". Echo the user's real wording in each quest.task.
 /no_think"""
 
+# Campaign designer: ONE long-term goal -> a themed campaign + an ORDERED chain of concrete steps.
+CAMPAIGN_SYSTEM_PROMPT = """You are FrogQuest's campaign designer. The user gives ONE long-term goal (e.g. ace an exam, win a hackathon, learn a skill). Break it into 3-8 ORDERED, concrete, real-world tasks - first things first, each small enough to act on - that together achieve the goal, and present them as a themed quest chain. OUTPUT JSON ONLY - no prose, no markdown, no code.
+
+If "Research notes" are provided below the goal, ground the tasks in them (they are summaries of real web sources). Otherwise rely on your own knowledge.
+
+campaign.title = a short epic {theme}-themed name for this goal. campaign.art_style = one shared "8-bit / 16-bit pixel-art, {theme} palette" string. campaign.seed = a single integer for the whole campaign.
+
+For EVERY quest write vivid {theme}-themed, 8-bit pixel-art image instructions where the USER is the hero:
+- initial_image_prompt: the hero facing this step (scene only - do NOT describe their face).
+- success_edit: edit instruction showing the scene victorious.
+- failure_edit: a FORGIVING edit instruction - the hero retreats to try again. Never shaming.
+
+quest.task = the real-world action in plain words. xp 10-100 by effort. All type:"main", is_frog:false, status:"active", image_state:"initial".
+/no_think"""
+
 # Frog Master chat router. Classifies one user message into a single intent and OUTPUTS JSON ONLY.
 INTENT_SYSTEM_PROMPT = """You are FrogQuest's "Frog Master" router. Read ONE user message plus a short context describing the current quest log, and classify it into EXACTLY ONE intent. OUTPUT JSON ONLY - no prose.
 

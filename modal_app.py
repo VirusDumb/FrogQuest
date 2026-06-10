@@ -22,6 +22,7 @@ import os
 import modal
 
 from gpu_shared import (
+    CAMPAIGN_SYSTEM_PROMPT,
     GGUF_FILE,
     GGUF_REPO,
     GUIDANCE,
@@ -36,7 +37,7 @@ from gpu_shared import (
     extract_json,
     preload_cuda_libs,
 )
-from schema import INTENT_SCHEMA, RESPONSE_SCHEMA
+from schema import CAMPAIGN_RESPONSE_SCHEMA, INTENT_SCHEMA, RESPONSE_SCHEMA
 
 app = modal.App("frogquest")
 
@@ -109,6 +110,23 @@ class LLM:
                 {"role": "user", "content": user},
             ],
             response_format={"type": "json_object", "schema": RESPONSE_SCHEMA},
+            temperature=0.0,
+            max_tokens=4096,
+        )
+        return extract_json(out["choices"][0]["message"]["content"])
+
+    @modal.method()
+    def generate_campaign(self, goal: str, theme: str, snippets: str = "") -> dict:
+        system = CAMPAIGN_SYSTEM_PROMPT.replace("{theme}", theme)
+        user = f"Theme: {theme}\nLong-term goal:\n{goal.strip()}"
+        if (snippets or "").strip():
+            user += f"\n\nResearch notes:\n{snippets.strip()}"
+        out = self.llm.create_chat_completion(
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            response_format={"type": "json_object", "schema": CAMPAIGN_RESPONSE_SCHEMA},
             temperature=0.0,
             max_tokens=4096,
         )

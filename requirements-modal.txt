@@ -9,3 +9,7 @@ spaces
 pillow
 huggingface-hub
 modal
+# Campaign web research runs ON the Space's CPU in either backend mode.
+ddgs
+beautifulsoup4
+requests

@@ -7,7 +7,6 @@ sdk: gradio
 sdk_version: 6.17.3
 python_version: '3.12'
 app_file: app.py
-hf_oauth: true
 pinned: true
 license: apache-2.0
 short_description: A text-image based RPG built to help fight procrastination
@@ -27,11 +26,20 @@ boss quest you face first.
 - **FLUX.2 [klein] 4B** (diffusers) generates each quest's image using your uploaded photo as a
   reference, then edits that same image into success / "retreat to fight another day" states.
 
-Logged out, your photo and quest state live **only in your browser** (localStorage). When you
-**log in with your Hugging Face account**, the same state — photo, quests, campaigns, and generated
-images — is also saved to your **private per-account record** (SQLite on the Space's persistent
-storage) so it survives a cleared browser. The photo is sent to the GPU only transiently during
-generation.
+Your photo and quest state live in your browser (localStorage) **and** in a private per-user JSON
+record on the Space's storage, keyed by a random **Hero Code** shown in the left panel — write it
+down and paste it on any device (or after a cleared browser) to get everything back. No login.
+The photo is sent to the GPU only transiently during generation.
+
+### Durable storage (Storage Bucket)
+
+For the server-side record to survive Space restarts, mount a HF **Storage Bucket**:
+1. Create a bucket at https://huggingface.co/new-bucket (private is fine).
+2. Space **Settings → Storage Buckets → Mount a bucket** → pick it, mount path **`/data`**,
+   read-write.
+The app writes `users/<hero-code>.json` files there (`store.py`; `FROGQUEST_DATA_DIR` overrides the
+location, and without any mount it falls back to the container's ephemeral disk — fine for testing,
+wiped on rebuild).
 
 ### GPU backend (ZeroGPU or Modal)
 

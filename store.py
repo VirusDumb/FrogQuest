@@ -1,112 +1,111 @@
-"""Durable per-user storage for FrogQuest — a single SQLite DB holding the WHOLE app state.
+"""Durable per-user storage for FrogQuest — one JSON file per user.
 
-Why this exists: `gr.BrowserState` (localStorage) is wiped by OS/browser cache clears and capped
-at ~5MB, so quests/campaigns/images don't survive on real devices. With HF login giving a stable
-per-user id, we persist the entire state dict (profile, campaigns, quests, generated images, chat,
-pending) server-side, keyed by that id. BrowserState stays as a fast cache / anonymous fallback;
-SQLite is the durable source of truth.
+Why JSON files, not SQLite: HF retired the classic Persistent Storage disk; the in-Space option is
+now a mounted **Storage Bucket** (S3-like object storage). Buckets do whole-file writes only — no
+byte-range writes or POSIX locks — which breaks SQLite but is a perfect match for our access
+pattern: load/save ONE state blob per user. So each user gets `<DATA_DIR>/users/<uid>.json`
+holding the entire app state (photo, theme, adventure, quests, campaigns, generated images,
+selected id) — the same dict gr.BrowserState holds.
 
-Storage location:
-  - On a HF Space with Persistent Storage, `/data` is mounted and survives restarts -> `/data/frogquest.db`.
-  - Locally (dev) `/data` doesn't exist -> fall back to `./.frogquest/frogquest.db`.
-  - `FROGQUEST_DB_PATH` overrides both.
+Identity: no login. The uid is generated client-side (app.py boot), lives in BrowserState, and is
+shown to the user as their "Hero Code" so they can reclaim their data on a new/wiped browser.
 
-Schema is deliberately trivial: one row per user, the state stored as a JSON blob (mirrors the
-app's in-memory state dict exactly, so there's no object-relational mapping to drift). Images are
-data-URL strings inside that JSON — SQLite has no 5MB cap, so `_trim_images` is unnecessary here.
+DATA_DIR resolution (first hit wins):
+  1. FROGQUEST_DATA_DIR env var (explicit override)
+  2. /data            — mount your Storage Bucket here (Space Settings -> Storage Buckets ->
+                        Mount a bucket -> path /data, read-write)
+  3. ./.frogquest     — local dev fallback (gitignored)
 """
 from __future__ import annotations
 
 import json
 import os
-import sqlite3
+import re
 import threading
-from datetime import datetime, timezone
 
 _lock = threading.Lock()
-_conn: sqlite3.Connection | None = None
+_data_dir: str | None = None
 
 
-def _db_path() -> str:
-    override = os.environ.get("FROGQUEST_DB_PATH")
+def _resolve_data_dir() -> str:
+    override = os.environ.get("FROGQUEST_DATA_DIR")
     if override:
         return override
-    if os.path.isdir("/data") and os.access("/data", os.W_OK):  # HF Persistent Storage
-        return "/data/frogquest.db"
-    base = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".frogquest")  # local dev
-    os.makedirs(base, exist_ok=True)
-    return os.path.join(base, "frogquest.db")
+    if os.path.isdir("/data") and os.access("/data", os.W_OK):  # mounted Storage Bucket
+        return "/data"
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), ".frogquest")  # local dev
 
 
-def _get_conn() -> sqlite3.Connection:
-    """Lazily open one shared connection. check_same_thread=False + the module _lock make it safe
-    across Gradio's worker threads; WAL keeps reads from blocking the single writer."""
-    global _conn
-    if _conn is None:
-        path = _db_path()
-        parent = os.path.dirname(path)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        _conn = sqlite3.connect(path, check_same_thread=False)
-        _conn.execute("PRAGMA journal_mode=WAL")
-        _conn.execute("PRAGMA synchronous=NORMAL")
-        _conn.execute(
-            "CREATE TABLE IF NOT EXISTS users ("
-            "  uid TEXT PRIMARY KEY,"
-            "  state TEXT NOT NULL,"
-            "  updated_at TEXT NOT NULL"
-            ")"
-        )
-        _conn.commit()
-    return _conn
+def _users_dir() -> str:
+    global _data_dir
+    if _data_dir is None:
+        _data_dir = _resolve_data_dir()
+    d = os.path.join(_data_dir, "users")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _safe_uid(uid: str) -> str | None:
+    """The uid comes from the client (BrowserState / pasted Hero Code) — sanitize before it
+    touches a filesystem path. Returns None if nothing safe remains."""
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]", "", str(uid or ""))[:64]
+    return cleaned or None
+
+
+def _path_for(uid: str) -> str | None:
+    safe = _safe_uid(uid)
+    return os.path.join(_users_dir(), f"{safe}.json") if safe else None
 
 
 def load(uid: str | None) -> dict | None:
-    """Return the saved state dict for this user, or None if absent / not logged in / unreadable."""
+    """Return the saved state dict for this user, or None (no uid / no file / unreadable)."""
     if not uid:
         return None
-    with _lock:
-        row = _get_conn().execute("SELECT state FROM users WHERE uid = ?", (uid,)).fetchone()
-    if not row:
-        return None
     try:
-        data = json.loads(row[0])
+        path = _path_for(uid)
+        if not path or not os.path.isfile(path):
+            return None
+        with _lock, open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
         return data if isinstance(data, dict) else None
-    except (json.JSONDecodeError, TypeError):
+    except (OSError, json.JSONDecodeError):
         return None
 
 
 def save(uid: str | None, state: dict) -> None:
-    """Upsert the full state dict for this user. No-op when not logged in (anonymous -> BrowserState
-    only). Never raises into the request path: persistence failures are swallowed and logged."""
+    """Write the full state dict for this user. Atomic (tmp + os.replace) so a crash mid-write
+    never leaves a half-written file. No-op without a uid; never raises into the request path."""
     if not uid or not isinstance(state, dict):
         return
     try:
+        path = _path_for(uid)
+        if not path:
+            return
         blob = json.dumps(state, ensure_ascii=False)
-    except (TypeError, ValueError):
-        return
-    now = datetime.now(timezone.utc).isoformat()
-    try:
+        tmp = path + ".tmp"
         with _lock:
-            conn = _get_conn()
-            conn.execute(
-                "INSERT INTO users (uid, state, updated_at) VALUES (?, ?, ?) "
-                "ON CONFLICT(uid) DO UPDATE SET state=excluded.state, updated_at=excluded.updated_at",
-                (uid, blob, now),
-            )
-            conn.commit()
-    except sqlite3.Error as e:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(blob)
+            os.replace(tmp, path)
+    except (OSError, TypeError, ValueError) as e:
         print(f"[store] save failed for uid={uid!r}: {e}")
 
 
 if __name__ == "__main__":  # quick self-test (no model, no network)
-    os.environ.setdefault("FROGQUEST_DB_PATH", os.path.join(os.path.dirname(__file__), ".frogquest", "selftest.db"))
-    assert load("nobody") is None
-    sample = {"profile": {"theme": "fantasy"}, "quests": [{"id": "q1"}], "images": {"q1": {"initial": "data:..."}}}
-    save("user-123", sample)
-    got = load("user-123")
-    assert got == sample, got
-    sample["quests"].append({"id": "q2"})
-    save("user-123", sample)
-    assert len(load("user-123")["quests"]) == 2
-    print("store.py self-test OK ->", _db_path())
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        os.environ["FROGQUEST_DATA_DIR"] = td
+        _data_dir = None  # re-resolve with the override
+        assert load(None) is None
+        assert load("nobody") is None
+        sample = {"theme": "fantasy", "quests": [{"id": "q1"}], "images": {"q1": {"initial": "data:..."}},
+                  "campaigns": []}
+        save("hero-123", sample)
+        assert load("hero-123") == sample
+        sample["quests"].append({"id": "q2"})
+        save("hero-123", sample)
+        assert len(load("hero-123")["quests"]) == 2
+        save("../../evil", sample)  # path traversal attempt -> sanitized, stays inside users/
+        assert os.path.isfile(os.path.join(td, "users", "evil.json"))
+        assert load("../../evil") == sample
+        print("store.py self-test OK ->", _users_dir())

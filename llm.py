@@ -20,8 +20,9 @@ BACKEND = os.environ.get("FROGQUEST_BACKEND", "zerogpu").lower()
 if BACKEND != "modal":  # the local/ZeroGPU path (default + any unrecognized value) needs the decorator
     import spaces  # noqa: E402
 
-from schema import INTENT_SCHEMA, RESPONSE_SCHEMA  # noqa: E402
+from schema import CAMPAIGN_RESPONSE_SCHEMA, INTENT_SCHEMA, RESPONSE_SCHEMA  # noqa: E402
 from gpu_shared import (  # noqa: E402
+    CAMPAIGN_SYSTEM_PROMPT,
     GGUF_FILE,
     GGUF_REPO,
     INTENT_SYSTEM_PROMPT,
@@ -97,6 +98,26 @@ def _generate_quests_local(todos: str, theme: str) -> dict:
     return extract_json(out["choices"][0]["message"]["content"])
 
 
+def _generate_campaign_local(goal: str, theme: str, snippets: str = "") -> dict:
+    """One long-term goal (+ optional research snippets) -> raw campaign JSON (UNVALIDATED -
+    caller must validate_campaign)."""
+    llm = _get_llm()
+    system = CAMPAIGN_SYSTEM_PROMPT.replace("{theme}", theme)
+    user = f"Theme: {theme}\nLong-term goal:\n{goal.strip()}"
+    if (snippets or "").strip():
+        user += f"\n\nResearch notes:\n{snippets.strip()}"
+    out = llm.create_chat_completion(
+        messages=[
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        response_format={"type": "json_object", "schema": CAMPAIGN_RESPONSE_SCHEMA},
+        temperature=0.0,
+        max_tokens=4096,
+    )
+    return extract_json(out["choices"][0]["message"]["content"])
+
+
 def _route_intent_local(message: str, context: str) -> dict:
     """Classify one Frog Master chat message into {intent, target_task?, reason?}.
 
@@ -130,6 +151,12 @@ def _generate_quests_modal(todos: str, theme: str) -> dict:
     return llm.generate_quests.remote(todos, theme)
 
 
+def _generate_campaign_modal(goal: str, theme: str, snippets: str = "") -> dict:
+    import modal
+    llm = modal.Cls.from_name("frogquest", "LLM")()
+    return llm.generate_campaign.remote(goal, theme, snippets)
+
+
 def _route_intent_modal(message: str, context: str) -> dict:
     import modal
     llm = modal.Cls.from_name("frogquest", "LLM")()
@@ -140,7 +167,9 @@ def _route_intent_modal(message: str, context: str) -> dict:
 # app.py imports these by name; signatures are identical across backends.
 if BACKEND == "modal":
     generate_quests_raw = _generate_quests_modal
+    generate_campaign_raw = _generate_campaign_modal
     route_intent = _route_intent_modal
 else:
     generate_quests_raw = spaces.GPU(duration=70)(_generate_quests_local)
+    generate_campaign_raw = spaces.GPU(duration=70)(_generate_campaign_local)
     route_intent = spaces.GPU(duration=45)(_route_intent_local)

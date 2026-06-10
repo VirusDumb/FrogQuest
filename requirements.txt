@@ -16,6 +16,10 @@ nvidia-cuda-nvrtc-cu12
 pillow
 hf-transfer
 huggingface-hub
+# Campaign web research (research.py, CPU-only): DuckDuckGo search + page text extraction.
+ddgs
+beautifulsoup4
+requests
 # Modal client — only used when FROGQUEST_BACKEND=modal (the Space forwards GPU work to Modal).
 # Harmless in the default zerogpu mode (imported lazily inside the wrapper functions only).
 modal
