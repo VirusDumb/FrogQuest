@@ -31,7 +31,7 @@ body, gradio-app, .gradio-container {
   image-rendering: pixelated;
 }
 .gradio-container {
-  max-width: 1240px !important;
+  max-width: min(1720px, 97vw) !important;  /* use the screen — was 1240px w/ huge dead margins */
   margin: 0 auto !important;
   padding: 0 16px 32px !important;
   font-size: 11px !important;
@@ -71,8 +71,10 @@ footer, .gradio-container > .main > .wrap > .contain > div > .built-with,
 .fq-logo b { color: var(--accent2); font-weight: normal; }
 
 /* ================= master-detail grid ================= */
-/* the wrapping gr.Row becomes a 3-column grid; its child gr.Columns are the cells */
-.fq-app-grid { display: grid !important; grid-template-columns: 248px 1fr 248px !important;
+/* the wrapping gr.Row becomes a 3-column grid; its child gr.Columns are the cells.
+   Wider side panels (hero content fits without endless wrapping -> shorter panel);
+   the center takes everything else. */
+.fq-app-grid { display: grid !important; grid-template-columns: 320px minmax(0, 1fr) 320px !important;
   gap: 16px !important; align-items: start !important; flex-wrap: nowrap !important; }
 .fq-app-grid > .fq-left, .fq-app-grid > .fq-center, .fq-app-grid > .fq-right { min-width: 0 !important; }
 
@@ -122,14 +124,16 @@ button.pix-btn:active, .pix-btn button:active { transform: translate(4px, 4px); 
 
 .fq-settings { margin-top: 12px; }
 
-/* world picker (gr.Radio styled to fit the pixel theme) */
+/* world picker (gr.Radio styled to fit the pixel theme) — one row in the 320px panel */
 .fq-theme, .fq-theme * { color: var(--ink) !important; }
-.fq-theme .wrap { gap: 8px !important; }
+.fq-theme .wrap { gap: 6px !important; display: flex !important; flex-direction: row !important;
+  flex-wrap: nowrap !important; }
 .fq-theme label, .fq-theme .wrap label {
   background: var(--bg2) !important; border: 3px solid var(--dim) !important;
   box-shadow: 3px 3px 0 var(--shadow) !important; border-radius: 0 !important;
   font-family: "Press Start 2P", monospace !important; font-size: 8px !important;
-  padding: 8px 10px !important; cursor: pointer; text-transform: uppercase;
+  padding: 8px 6px !important; cursor: pointer; text-transform: uppercase;
+  flex: 1 1 0 !important; justify-content: center !important; white-space: nowrap;
 }
 .fq-theme label:hover { border-color: var(--accent) !important; }
 .fq-theme label.selected, .fq-theme input:checked ~ * {
@@ -238,7 +242,7 @@ button.pix-btn:active, .pix-btn button:active { transform: translate(4px, 4px); 
 .fq-chat-hint { color: var(--dim); font-size: 8px; margin: 8px 2px 0; line-height: 1.8; }
 
 /* ================= responsive: stack on narrow screens ================= */
-@media (max-width: 900px) {
+@media (max-width: 1100px) {
   .fq-app-grid { grid-template-columns: 1fr !important; }
   .fq-logo { font-size: 16px; }
   .fq-detail { flex-direction: column; }

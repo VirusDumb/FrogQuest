@@ -612,8 +612,7 @@ with gr.Blocks(title="FrogQuest") as demo:
                 type="pil", sources=["upload"], show_label=False, height=190,
                 elem_classes=["fq-photo"],
             )
-            gr.HTML('<p class="hint">Click to upload / change your photo. Sent to the GPU only to '
-                    'draw your scenes. Saved in your browser and under your Hero Code.</p>')
+            gr.HTML('<p class="hint">Upload your photo — used only to draw you into your scenes.</p>')
             stats_html = gr.HTML(_stats_html([]))
             gr.HTML('<h3 class="panel-subtitle">WORLD</h3>')
             theme_radio = gr.Radio(
@@ -627,7 +626,7 @@ with gr.Blocks(title="FrogQuest") as demo:
                                          placeholder="paste a Hero Code...")
                 restore_btn = gr.Button("SUMMON HERO", elem_classes=["pix-btn", "small"])
 
-        # ---------- CENTER: selected scene + actions ----------
+        # ---------- CENTER: selected scene + actions + Frog Master chat ----------
         with gr.Column(elem_classes=["fq-center"]):
             scene_image = gr.Image(
                 show_label=False, interactive=False, container=False, height=380,
@@ -639,6 +638,16 @@ with gr.Blocks(title="FrogQuest") as demo:
                 with gr.Column(scale=1, min_width=136, elem_classes=["fq-actions"]):
                     done_btn = gr.Button("✓ DONE", elem_classes=["pix-btn", "btn-done"])
                     couldnt_btn = gr.Button("✗ COULDN'T", elem_classes=["pix-btn", "btn-couldnt"])
+            with gr.Row(elem_classes=["fq-chatbar"]):
+                chat_input = gr.Textbox(
+                    show_label=False, lines=2, elem_classes=["compose", "fq-chat-input"],
+                    placeholder="Tell the Frog Master your plans, what you finished, or what you couldn't do...",
+                )
+                send_btn = gr.Button("SEND ▶", elem_classes=["pix-btn", "primary", "fq-chat-send"])
+            gr.HTML('<p class="fq-chat-hint">e.g. "Finish the report, reply to emails, book dentist" · '
+                    '"I finished the report" · "Couldn\'t do the gym — too tired"</p>'
+                    '<p class="fq-chat-hint">Where to Start, Where to Break and let Go,<br>'
+                    'Where to change <br>Where to look and to grow </p>')
 
         # ---------- RIGHT: campaigns + quest log ----------
         with gr.Column(elem_classes=["fq-right"]):
@@ -736,16 +745,6 @@ with gr.Blocks(title="FrogQuest") as demo:
                                         outputs=[quests_state, images_state, selected_id_state, scene_image,
                                                  desc_html, stats_html, browser],
                                     )  # NO .then here: render-internal chains 500 (see persist docstring)
-
-    # ---------- BOTTOM: Frog Master chat ----------
-    with gr.Row(elem_classes=["fq-chatbar"]):
-        chat_input = gr.Textbox(
-            show_label=False, lines=2, elem_classes=["compose", "fq-chat-input"],
-            placeholder="Tell the Frog Master your plans, what you finished, or what you couldn't do...",
-        )
-        send_btn = gr.Button("SEND ▶", elem_classes=["pix-btn", "primary", "fq-chat-send"])
-    gr.HTML('<p class="fq-chat-hint">e.g. "Finish the report, reply to emails, book dentist" · '
-            '"I finished the report" · "Couldn\'t do the gym — too tired"</p><p>Where to Start, Where to Break and let Go,<br>Where to change <br>Where to look and to grow </p>')
 
     # ---------- wiring ----------
     photo_image.upload(upload_photo, [photo_image, browser], [photo_state, browser]
