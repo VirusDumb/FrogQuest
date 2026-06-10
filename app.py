@@ -9,8 +9,9 @@ Layout (one page, no onboarding gate):
 
 State lives in gr.BrowserState (per-browser localStorage): the resized photo (base64), the
 chosen world/theme, the validated adventure/quests JSON, the selected quest id, and a cache of
-generated scene images (JPEG data-urls). The photo goes to the GPU only transiently during
-generation and is never persisted server-side.
+generated scene images (JPEG data-urls). When you log in with an HF account, the SAME full state
+(photo and generated images included) is also saved to your private per-account record in SQLite
+(store.py) so it survives a cleared browser; logged-out use stays browser-only.
 
 Images generate LAZILY: selecting a quest with no cached scene generates it on the spot; Done /
 Couldn't EDIT the cached initial scene into a success / failure state (never regenerate).
@@ -32,6 +33,7 @@ import spaces
 from PIL import Image
 
 from schema import THEMES, merge_quests, validate_and_clamp
+import store
 
 
 # ZeroGPU scans for a @spaces.GPU function at startup; this guarantees detection regardless
@@ -403,10 +405,24 @@ def reset_all():
             _desc_html(None, None), _stats_html([]), "fantasy")
 
 
-def boot(browser):
-    """Restore everything from BrowserState on page load. Shows cached scenes only (never
-    generates) so reloads are instant; uncached scenes regenerate when the quest is clicked."""
-    b = browser or _default_state()
+def persist(uid, browser):
+    """Write-through the full state to the user's durable SQLite record. No-op when logged out
+    (anonymous users live in BrowserState only). Bound via .then(...) after every write event."""
+    store.save(uid, browser)
+
+
+def boot(browser, request: gr.Request):
+    """Restore on page load. If logged in (HF OAuth) the durable SQLite record is the source of
+    truth and is mirrored back into BrowserState; otherwise BrowserState is used, and migrated into
+    SQLite on first login. Shows cached scenes only (never generates) so reloads are instant."""
+    uid = getattr(request, "username", None) if request is not None else None
+    saved = store.load(uid)
+    if saved:
+        b = saved
+    else:
+        b = browser or _default_state()
+        if uid:
+            store.save(uid, b)  # first login on this account: adopt the browser's current state
     photo = b.get("photo")
     quests = b.get("quests") or []
     adventure = b.get("adventure")
@@ -422,7 +438,7 @@ def boot(browser):
         if data:
             scene = _dataurl_to_pil(data)
     photo_pil = _dataurl_to_pil(photo) if photo else None
-    return (photo_pil, photo, quests, adventure, selected, images,
+    return (uid, b, photo_pil, photo, quests, adventure, selected, images,
             scene, _desc_html(quest, adventure), _stats_html(quests), theme)
 
 
@@ -439,8 +455,11 @@ with gr.Blocks(title="FrogQuest") as demo:
     adventure_state = gr.State(None)      # title / art_style / seed / theme
     selected_id_state = gr.State(None)    # currently selected quest id
     images_state = gr.State({})           # {quest_id: {initial/success/failure: jpeg data-url}}
+    uid_state = gr.State(None)            # HF login id (None = anonymous); set by boot from gr.Request
 
-    gr.HTML('<div class="fq-topbar"><h1 class="fq-logo">FROG<b>QUEST</b></h1></div>')
+    with gr.Row(elem_classes=["fq-topbar"]):
+        gr.HTML('<h1 class="fq-logo">FROG<b>QUEST</b></h1>')
+        login_btn = gr.LoginButton(elem_classes=["fq-login"])
 
     with gr.Row(elem_classes=["fq-app-grid"]):
         # ---------- LEFT: hero ----------
@@ -450,8 +469,9 @@ with gr.Blocks(title="FrogQuest") as demo:
                 type="pil", sources=["upload"], show_label=False, height=190,
                 elem_classes=["fq-photo"],
             )
-            gr.HTML('<p class="hint">Click to upload / change your photo. It stays in your '
-                    'browser — sent to the GPU only to draw your scenes, never stored.</p>')
+            gr.HTML('<p class="hint">Click to upload / change your photo. Sent to the GPU only to '
+                    'draw your scenes. Stored in your browser, and in your private account record '
+                    'when you log in.</p>')
             stats_html = gr.HTML(_stats_html([]))
             gr.HTML('<h3 class="panel-subtitle">WORLD</h3>')
             theme_radio = gr.Radio(
@@ -512,7 +532,7 @@ with gr.Blocks(title="FrogQuest") as demo:
                                               select_quest(qid, photo, adv, imgs, qs, br)))(q["id"]),
                                 inputs=[photo_state, adventure_state, images_state, quests_state, browser],
                                 outputs=[selected_id_state, scene_image, desc_html, images_state, browser],
-                            )
+                            ).then(persist, [uid_state, browser])
                             # Clear button appears only once a quest is done/failed, to remove it.
                             if finished:
                                 clr = gr.Button("✕", elem_classes=["pix-btn", "small", "fq-task-clear"])
@@ -522,7 +542,7 @@ with gr.Blocks(title="FrogQuest") as demo:
                                     inputs=[quests_state, adventure_state, images_state, selected_id_state, browser],
                                     outputs=[quests_state, images_state, selected_id_state, scene_image,
                                              desc_html, stats_html, browser],
-                                )
+                                ).then(persist, [uid_state, browser])
 
     # ---------- BOTTOM: Frog Master chat ----------
     with gr.Row(elem_classes=["fq-chatbar"]):
@@ -535,36 +555,37 @@ with gr.Blocks(title="FrogQuest") as demo:
             '"I finished the report" · "Couldn\'t do the gym — too tired"</p><p>Where to Start, Where to Break and let Go,<br>Where to change <br>Where to look and to grow </p>')
 
     # ---------- wiring ----------
-    photo_image.upload(upload_photo, [photo_image, browser], [photo_state, browser])
+    photo_image.upload(upload_photo, [photo_image, browser], [photo_state, browser]
+                       ).then(persist, [uid_state, browser])
     theme_radio.change(
         change_theme, [theme_radio, adventure_state, images_state, browser],
         [adventure_state, images_state, scene_image, desc_html, browser],
-    )
+    ).then(persist, [uid_state, browser])
     reset_btn.click(
         reset_all, None,
         [browser, photo_image, photo_state, quests_state, adventure_state, selected_id_state,
          images_state, scene_image, desc_html, stats_html, theme_radio],
-    )
+    ).then(persist, [uid_state, browser])
     done_btn.click(
         apply_done, [selected_id_state, quests_state, adventure_state, photo_state, images_state, browser],
         [quests_state, images_state, scene_image, desc_html, stats_html, browser],
-    )
+    ).then(persist, [uid_state, browser])
     couldnt_btn.click(
         apply_couldnt, [selected_id_state, quests_state, adventure_state, photo_state, images_state, browser],
         [quests_state, images_state, scene_image, desc_html, stats_html, browser],
-    )
+    ).then(persist, [uid_state, browser])
 
     _chat_inputs = [chat_input, quests_state, adventure_state, theme_radio, photo_state,
                     selected_id_state, images_state, browser]
     _chat_outputs = [chat_input, quests_state, adventure_state, selected_id_state, images_state,
                      scene_image, desc_html, stats_html, browser]
-    send_btn.click(chat_send, _chat_inputs, _chat_outputs)
-    chat_input.submit(chat_send, _chat_inputs, _chat_outputs)
+    send_btn.click(chat_send, _chat_inputs, _chat_outputs).then(persist, [uid_state, browser])
+    chat_input.submit(chat_send, _chat_inputs, _chat_outputs).then(persist, [uid_state, browser])
 
     demo.load(
         boot, [browser],
-        [photo_image, photo_state, quests_state, adventure_state, selected_id_state, images_state,
-         scene_image, desc_html, stats_html, theme_radio],
+        [uid_state, browser, photo_image, photo_state, quests_state, adventure_state,
+         selected_id_state, images_state, scene_image, desc_html, stats_html, theme_radio],
     )
 
 

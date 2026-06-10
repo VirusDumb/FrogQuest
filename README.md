@@ -7,6 +7,7 @@ sdk: gradio
 sdk_version: 6.17.3
 python_version: '3.12'
 app_file: app.py
+hf_oauth: true
 pinned: true
 license: apache-2.0
 short_description: A text-image based RPG built to help fight procrastination
@@ -26,8 +27,11 @@ boss quest you face first.
 - **FLUX.2 [klein] 4B** (diffusers) generates each quest's image using your uploaded photo as a
   reference, then edits that same image into success / "retreat to fight another day" states.
 
-Your photo and quest state live **only in your browser** (localStorage); the photo is sent to the
-GPU transiently for generation and is never stored server-side.
+Logged out, your photo and quest state live **only in your browser** (localStorage). When you
+**log in with your Hugging Face account**, the same state — photo, quests, campaigns, and generated
+images — is also saved to your **private per-account record** (SQLite on the Space's persistent
+storage) so it survives a cleared browser. The photo is sent to the GPU only transiently during
+generation.
 
 ### GPU backend (ZeroGPU or Modal)
 

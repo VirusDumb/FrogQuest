@@ -59,6 +59,7 @@ gradio_cached_examples/
 # Generated adventures / sites, model caches, local DBs
 generated_sites/
 adventures/
+.frogquest/        # local dev SQLite (store.py fallback when /data isn't mounted) + WAL sidecars
 *.gguf
 *.sqlite
 *.db
