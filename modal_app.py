@@ -192,5 +192,11 @@ class Flux:
         return self._gen(build_initial_prompt(art_style, scene_prompt), [user_photo], seed)
 
     @modal.method()
+    def initials(self, user_photo, art_style: str, scene_prompts: list, seed: int):
+        """Batch counterpart of initial() — all of a forge's scenes in one container call."""
+        return [self._gen(build_initial_prompt(art_style, p), [user_photo], seed)
+                for p in scene_prompts]
+
+    @modal.method()
     def edit(self, base_image, edit_instruction: str, art_style: str, seed: int):
         return self._gen(build_edit_prompt(art_style, edit_instruction), base_image, seed)

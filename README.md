@@ -7,6 +7,7 @@ sdk: gradio
 sdk_version: 6.17.3
 python_version: '3.12'
 app_file: app.py
+hf_oauth: true
 pinned: true
 license: apache-2.0
 short_description: A text-image based RPG built to help fight procrastination
@@ -27,9 +28,15 @@ boss quest you face first.
   reference, then edits that same image into success / "retreat to fight another day" states.
 
 Your photo and quest state live in your browser (localStorage) **and** in a private per-user JSON
-record on the Space's storage, keyed by a random **Hero Code** shown in the left panel — write it
-down and paste it on any device (or after a cleared browser) to get everything back. No login.
-The photo is sent to the GPU only transiently during generation.
+record on the Space's storage. **Sign in with your Hugging Face account** (top right) and the
+record is keyed to your account — same state on any device, nothing to remember. Logged out, it's
+keyed by a random **Hero Code** shown in the left panel instead — paste it on a new device (or
+after a cleared browser) to get everything back. The photo is sent to the GPU only transiently
+during generation.
+
+NOTE: after enabling/changing `hf_oauth`, fully restart (factory rebuild) the Space so the OAuth
+login route gets registered — clicking Sign in before that yields a "Could not parse server
+response" error.
 
 ### Durable storage (Storage Bucket)
 

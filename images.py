@@ -98,6 +98,15 @@ def _initial_image_local(user_photo: Image.Image, art_style: str, scene_prompt: 
     return _gen(build_initial_prompt(art_style, scene_prompt), image=[user_photo], seed=seed)
 
 
+def _initial_images_local(user_photo: Image.Image, art_style: str, scene_prompts: list[str],
+                          seed: int) -> list[Image.Image]:
+    """Batch: ALL of a forge's initial scenes in ONE GPU call. On ZeroGPU each @spaces.GPU call is
+    a separate metered reservation (+~30s admission overhead), so looping initial_image would cost
+    N reservations; here the pipeline loads once and the gens run back-to-back."""
+    return [_gen(build_initial_prompt(art_style, p), image=[user_photo], seed=seed)
+            for p in scene_prompts]
+
+
 def _edit_image_local(base_image: Image.Image, edit_instruction: str, art_style: str, seed: int) -> Image.Image:
     """Edit the existing image into a success/failure state."""
     return _gen(build_edit_prompt(art_style, edit_instruction), image=base_image, seed=seed)
@@ -111,6 +120,13 @@ def _initial_image_modal(user_photo: Image.Image, art_style: str, scene_prompt: 
     return flux.initial.remote(user_photo, art_style, scene_prompt, seed)
 
 
+def _initial_images_modal(user_photo: Image.Image, art_style: str, scene_prompts: list[str],
+                          seed: int) -> list[Image.Image]:
+    import modal
+    flux = modal.Cls.from_name("frogquest", "Flux")()
+    return flux.initials.remote(user_photo, art_style, scene_prompts, seed)
+
+
 def _edit_image_modal(base_image: Image.Image, edit_instruction: str, art_style: str, seed: int) -> Image.Image:
     import modal
     flux = modal.Cls.from_name("frogquest", "Flux")()
@@ -120,9 +136,11 @@ def _edit_image_modal(base_image: Image.Image, edit_instruction: str, art_style:
 # ----------------------------- bind public names from the backend -----------------------------
 if BACKEND == "modal":
     initial_image = _initial_image_modal
+    initial_images = _initial_images_modal
     edit_image = _edit_image_modal
 else:
     initial_image = spaces.GPU(duration=30)(_initial_image_local)
+    initial_images = spaces.GPU(duration=60)(_initial_images_local)  # one reservation, many gens
     edit_image = spaces.GPU(duration=30)(_edit_image_local)
 
 
