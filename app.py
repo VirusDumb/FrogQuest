@@ -109,7 +109,8 @@ def _trim_images(images: dict, keep_id) -> dict:
 
 def _default_state() -> dict:
     return {"uid": None, "photo": None, "theme": "fantasy", "adventure": None,
-            "quests": [], "campaigns": [], "selected_id": None, "images": {}}
+            "quests": [], "campaigns": [], "selected_id": None, "images": {},
+            "stats": {"xp": 0, "done": 0, "retreats": 0}}
 
 
 def _merge(browser: dict | None, **changes) -> dict:
@@ -184,17 +185,27 @@ def _desc_html(quest: dict | None, adventure: dict | None, hint: str | None = No
     return f'<div class="fq-desc{state_cls}">{"".join(parts)}</div>'
 
 
-def _stats_html(quests: list) -> str:
+def _seed_stats(quests: list | None) -> dict:
+    """One-time migration: derive lifetime counters from an old record's quest list."""
     quests = quests or []
-    total = len(quests)
-    done = sum(1 for q in quests if q.get("status") == "success")
-    failed = sum(1 for q in quests if q.get("status") == "failure")
-    xp = sum(int(q.get("xp", 0)) for q in quests if q.get("status") == "success")
+    return {
+        "done": sum(1 for q in quests if q.get("status") == "success"),
+        "retreats": sum(1 for q in quests if q.get("status") == "failure"),
+        "xp": sum(int(q.get("xp", 0)) for q in quests if q.get("status") == "success"),
+    }
+
+
+def _stats_html(quests: list, stats: dict | None = None) -> str:
+    """Hero stats = LIFETIME counters (stored in state; survive quest removal and day re-forges)
+    plus a live count of currently active quests."""
+    s = stats or {"xp": 0, "done": 0, "retreats": 0}
+    active = sum(1 for q in (quests or []) if q.get("status") == "active")
     return (
         '<div class="fq-stats"><h4>HERO STATS</h4>'
-        f'<div class="stat-row"><span>QUESTS</span><b>{done}/{total}</b></div>'
-        f'<div class="stat-row"><span>XP EARNED</span><b>{xp}</b></div>'
-        f'<div class="stat-row"><span>RETREATS</span><b>{failed}</b></div>'
+        f'<div class="stat-row"><span>QUESTS DONE</span><b>{int(s.get("done", 0))}</b></div>'
+        f'<div class="stat-row"><span>XP EARNED</span><b>{int(s.get("xp", 0))}</b></div>'
+        f'<div class="stat-row"><span>RETREATS</span><b>{int(s.get("retreats", 0))}</b></div>'
+        f'<div class="stat-row"><span>ACTIVE</span><b>{active}</b></div>'
         '</div>'
     )
 
@@ -267,6 +278,16 @@ def _apply_result(qid, quests, adventure, photo, images, campaigns, browser, kin
     images[qid] = cache
     images = _trim_images(images, qid)
 
+    # Bank LIFETIME stats — but only on the FIRST resolution of this quest (a re-mark of an
+    # already-finished quest must not double-count XP or retreats).
+    stats = dict((browser or {}).get("stats") or {"xp": 0, "done": 0, "retreats": 0})
+    if quest.get("status", "active") == "active":
+        if kind == "success":
+            stats["done"] = int(stats.get("done", 0)) + 1
+            stats["xp"] = int(stats.get("xp", 0)) + int(quest.get("xp", 0))
+        else:
+            stats["retreats"] = int(stats.get("retreats", 0)) + 1
+
     quest["status"] = kind
     quest["image_state"] = kind
     if kind == "success":
@@ -278,7 +299,8 @@ def _apply_result(qid, quests, adventure, photo, images, campaigns, browser, kin
         quest["result_msg"] = msg
 
     desc = _desc_html(quest, world)
-    return quests, images, edited, desc, _stats_html(quests), _merge(browser, quests=quests, images=images)
+    return (quests, images, edited, desc, _stats_html(quests, stats),
+            _merge(browser, quests=quests, images=images, stats=stats))
 
 
 def apply_done(qid, quests, adventure, photo, images, campaigns, browser):
@@ -310,7 +332,8 @@ def remove_quest(qid, quests, adventure, images, selected_id, browser):
         data = cache.get(quest.get("image_state", "initial")) or cache.get("initial")
         if data:
             scene = _dataurl_to_pil(data)
-    return (quests, images, selected_id, scene, _desc_html(quest, adventure), _stats_html(quests),
+    return (quests, images, selected_id, scene, _desc_html(quest, adventure),
+            _stats_html(quests, (browser or {}).get("stats")),
             _persist_browser(_merge(browser, quests=quests, images=images, selected_id=selected_id)))
 
 
@@ -374,7 +397,8 @@ def _do_forge(message, theme, photo, quests_old, images_old, campaigns, browser)
                                                   campaigns, browser)
     browser2 = _merge(browser, theme=theme, adventure=adventure, quests=quests,
                       selected_id=frog_id, images=images2)
-    return quests, adventure, frog_id, images2, scene, desc, _stats_html(quests), browser2
+    return (quests, adventure, frog_id, images2, scene, desc,
+            _stats_html(quests, (browser or {}).get("stats")), browser2)
 
 
 # chat_send outputs (order): chat_input, quests_state, adventure_state, selected_id_state,
@@ -406,7 +430,7 @@ def chat_send(message, quests, adventure, theme, photo, selected_id, images, cam
         quests2 = merge_quests(quests, raw, theme)
         gr.Info(f"Added {len(quests2) - len(quests)} quest(s) to your log.")
         return ("", quests2, gr.update(), gr.update(), gr.update(), gr.update(), gr.update(),
-                _stats_html(quests2), _merge(browser, quests=quests2))
+                _stats_html(quests2, (browser or {}).get("stats")), _merge(browser, quests=quests2))
 
     if kind in ("mark_done", "mark_couldnt"):
         qid = _resolve_target(quests, intent.get("target_task", ""), selected_id)
@@ -482,7 +506,8 @@ def forge_campaign(goal, do_research, theme, photo, quests, campaigns, images, b
     desc = _desc_html(first, _world_for(first, None, campaigns2),
                       None if scene else "Upload your photo (left) to draw this scene.")
     gr.Info(f"Campaign forged: {camp['title']} — {len(new_quests)} quests.")
-    return ("", quests2, campaigns2, _stats_html(quests2), images2, first["id"], scene, desc,
+    return ("", quests2, campaigns2, _stats_html(quests2, (browser or {}).get("stats")), images2,
+            first["id"], scene, desc,
             _merge(browser, quests=quests2, campaigns=campaigns2, images=images2,
                    selected_id=first["id"]))
 
@@ -525,21 +550,39 @@ def _persist_browser(b):
 def _hero_code_html(uid, hf_user=None) -> str:
     if hf_user:
         return (f'<p class="hint">Synced to your Hugging Face account (<b>{_esc(hf_user)}</b>) — '
-                'no code needed. Your quests follow your login on any device.</p>')
+                'no code needed. Your quests follow your login on any device. Paste an old Hero '
+                'Code below to import that hero into your account.</p>')
     return (f'<p class="hint">Your Hero Code: <b>{_esc(uid)}</b><br>Write it down — paste it on '
             'any device (or after a cleared browser) to summon this hero back. Or just sign in '
             'with Hugging Face (top right) and skip the code.</p>')
 
 
-def boot(browser, request: gr.Request):
+def _hf_username(profile, request) -> str | None:
+    """The logged-in HF username, or None. On Spaces with hf_oauth the identity arrives via the
+    auto-injected gr.OAuthProfile — NOT request.username (that's only set by launch(auth=...));
+    reading the wrong one is exactly how cross-device sync silently broke."""
+    name = getattr(profile, "username", None)
+    if not name and request is not None:
+        name = getattr(request, "username", None)  # local-dev mock / password-auth fallback
+    return name or None
+
+
+def boot(browser, profile: gr.OAuthProfile | None = None, request: gr.Request = None):
     """Restore on page load. Identity precedence: a logged-in HF account ("hf-<username>", durable
     and cross-device) > the browser dict's random uid ("Hero Code") > a freshly generated one.
-    The server-side JSON record for that uid is the source of truth and is mirrored back into
+    The server-side JSON record for that identity is the source of truth and is mirrored back into
     BrowserState; on first sight of an identity the browser's current state migrates into it.
     Shows cached scenes only (never generates) so reloads are instant."""
     b = dict(browser or _default_state())
-    hf_user = getattr(request, "username", None) if request is not None else None
-    uid = f"hf-{hf_user}" if hf_user else (b.get("uid") or uuid.uuid4().hex[:12])
+    hf_user = _hf_username(profile, request)
+    if hf_user:
+        uid = f"hf-{hf_user}"
+    else:
+        uid = b.get("uid") or uuid.uuid4().hex[:12]
+        if str(uid).startswith("hf-"):
+            # Leftover account uid after logout: never write anonymous data into the account
+            # record — mint a fresh anonymous identity carrying the local state.
+            uid = uuid.uuid4().hex[:12]
     saved = store.load(uid)
     if saved:
         b = saved
@@ -549,15 +592,21 @@ def boot(browser, request: gr.Request):
     return _rehydrate(uid, b, hf_user)
 
 
-def restore_hero(code, browser):
+def restore_hero(code, browser, profile: gr.OAuthProfile | None = None, request: gr.Request = None):
     """Adopt a pasted Hero Code: load that uid's server record and take over this browser's
-    identity/state with it. The browser output persists the new uid to localStorage."""
+    identity/state with it. When LOGGED IN, the code's data is imported INTO the HF account record
+    instead — tying it to the login so it follows the user to every device."""
     code = (code or "").strip()
     saved = store.load(code)
     if not saved:
         raise gr.Error("No hero found for that code. Check it and try again.")
-    saved["uid"] = code
-    return _rehydrate(code, saved)
+    hf_user = _hf_username(profile, request)
+    uid = f"hf-{hf_user}" if hf_user else code
+    saved["uid"] = uid
+    if uid != code:
+        store.save(uid, saved)
+        gr.Info(f"Hero imported into your HF account ({hf_user}) — it now follows your login.")
+    return _rehydrate(uid, saved, hf_user)
 
 
 def _rehydrate(uid, b, hf_user=None):
@@ -565,6 +614,8 @@ def _rehydrate(uid, b, hf_user=None):
     photo = b.get("photo")
     quests = b.get("quests") or []
     campaigns = b.get("campaigns") or []
+    if "stats" not in b:  # migrate pre-stats records once: bank what's currently visible
+        b["stats"] = _seed_stats(quests)
     adventure = b.get("adventure")
     images = b.get("images") or {}
     theme = b.get("theme") or "fantasy"
@@ -580,7 +631,8 @@ def _rehydrate(uid, b, hf_user=None):
     photo_pil = _dataurl_to_pil(photo) if photo else None
     world = _world_for(quest, adventure, campaigns) or adventure
     return (uid, _hero_code_html(uid, hf_user), b, photo_pil, photo, quests, campaigns, adventure,
-            selected, images, scene, _desc_html(quest, world), _stats_html(quests), theme)
+            selected, images, scene, _desc_html(quest, world), _stats_html(quests, b.get("stats")),
+            theme)
 
 
 # ----------------------------- UI -----------------------------
