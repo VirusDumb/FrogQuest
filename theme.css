@@ -241,6 +241,42 @@ button.pix-btn:active, .pix-btn button:active { transform: translate(4px, 4px); 
 .compose textarea:focus { outline: none; border-color: var(--gold) !important; box-shadow: inset 3px 3px 0 var(--shadow) !important; }
 .fq-chat-hint { color: var(--dim); font-size: 8px; margin: 8px 2px 0; line-height: 1.8; }
 
+/* ================= force dark palette in light mode =================
+   Gradio/Tailwind apply dark text colors when the OS/browser is in light mode, and
+   wrap gr.HTML/Markdown in a `.prose` container whose heading/body rules outrank our
+   plain class selectors — washing our text to near-black. Pin color-scheme dark,
+   redirect Gradio's & Tailwind's text-color variables to our palette, and re-assert
+   the accent text colors with !important so the pixel theme wins either way. */
+:root, .gradio-container, .dark {
+  color-scheme: dark only;
+  --body-text-color: var(--ink) !important;
+  --body-text-color-subdued: var(--dim) !important;
+  --block-title-text-color: var(--ink) !important;
+  --block-label-text-color: var(--ink) !important;
+  --block-info-text-color: var(--dim) !important;
+  --body-background-fill: var(--bg) !important;
+  --background-fill-primary: var(--bg) !important;
+  --background-fill-secondary: var(--bg2) !important;
+  --link-text-color: var(--accent) !important;
+  /* Tailwind typography (.prose) color tokens */
+  --tw-prose-body: var(--ink) !important;
+  --tw-prose-headings: var(--ink) !important;
+  --tw-prose-bold: var(--ink) !important;
+  --tw-prose-links: var(--accent) !important;
+}
+
+.gradio-container .panel-title { color: var(--gold) !important; }
+.gradio-container .panel-subtitle { color: var(--accent) !important; }
+.gradio-container .hint, .gradio-container .fq-empty,
+.gradio-container .fq-chat-hint, .gradio-container .quest-narrative { color: var(--dim) !important; }
+.gradio-container .fq-stats h4 { color: var(--accent) !important; }
+.gradio-container .fq-stats .stat-row { color: var(--ink) !important; }
+.gradio-container .fq-stats .stat-row b,
+.gradio-container .fq-desc .xp,
+.gradio-container .fq-desc .adventure-header h2 { color: var(--gold) !important; }
+.gradio-container .quest-title { color: var(--ink) !important; }
+.gradio-container .quest-task { color: var(--accent) !important; }
+
 /* ================= responsive: stack on narrow screens ================= */
 @media (max-width: 1100px) {
   .fq-app-grid { grid-template-columns: 1fr !important; }
